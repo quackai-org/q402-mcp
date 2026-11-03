@@ -23,6 +23,7 @@ export const GIWA = {
 } as const;
 
 const DEFAULT_LAUNCH_CONFIG_ID = 21n;
+export const FIRST_BUY_SLIPPAGE_BPS = 300;
 const WETH: Address = "0x4200000000000000000000000000000000000006";
 const PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
 
@@ -147,6 +148,8 @@ export interface LaunchResult {
   configId: string;
   launchTx: string;
   firstBuy: TradeResult | null;
+  /** Set when the token launched but the first buy did not go through. */
+  firstBuyError: string | null;
 }
 
 /** Creates a token on the Config's curve, then optionally buys `firstBuyWei` of it. */
@@ -166,10 +169,17 @@ export async function launchToken(p: { name: string; symbol: string; metadataURI
   );
   const receipt = await send(pc, wc!, account!, { to: c.launchFactory, data: built.data, value: built.value });
   const launch = m.parseAmmoraV4LaunchCreatedReceipt(receipt, c.launchFactory);
-  const firstBuy = p.firstBuyWei && p.firstBuyWei > 0n
-    ? await tradeOnCurve({ token: launch.token, curve: launch.curve, side: "buy", amountRaw: p.firstBuyWei, slippageBps: 300 })
-    : null;
-  return { token: launch.token, curve: launch.curve, creator: launch.creator, configId: launch.configId.toString(), launchTx: receipt.transactionHash, firstBuy };
+  // The token exists from here on, so a failed first buy is reported next to it, never instead of it.
+  let firstBuy: TradeResult | null = null;
+  let firstBuyError: string | null = null;
+  if (p.firstBuyWei && p.firstBuyWei > 0n) {
+    try {
+      firstBuy = await tradeOnCurve({ token: launch.token, curve: launch.curve, side: "buy", amountRaw: p.firstBuyWei, slippageBps: FIRST_BUY_SLIPPAGE_BPS });
+    } catch (e) {
+      firstBuyError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { token: launch.token, curve: launch.curve, creator: launch.creator, configId: launch.configId.toString(), launchTx: receipt.transactionHash, firstBuy, firstBuyError };
 }
 
 /** QuoteToken-mode Configs charge the fee in WETH on both sides; OutputToken mode charges the trade's output. */
@@ -204,6 +214,8 @@ export interface TokenQuote {
   amountLeft: string;
   feeBps: number;
   graduated: boolean;
+  /** The curve is full; trading pauses until its permissionless migration. */
+  readyToGraduate: boolean;
   graduationProgressBps: number;
   wethRaised: string;
   graduationThresholdWeth: string;
@@ -224,9 +236,12 @@ export async function quoteToken(p: { token: Address; side: "buy" | "sell"; amou
   const inDecimals = p.side === "buy" ? 18 : Number(decimals);
   const outDecimals = p.side === "buy" ? Number(decimals) : 18;
   const amountRaw = viem.parseUnits(p.amount, inDecimals);
+  if (amountRaw <= 0n) throw new Error(`amount ${p.amount} rounds to zero at ${inDecimals} decimals`);
   const cc = new m.AmmoraV4LaunchCurveClient(pc, curve, { launchFactory: c.launchFactory, feePolicy: c.feePolicy });
   const head = await pc.getBlockNumber();
-  const [state, q, prog] = await Promise.all([cc.getStateAtBlock(head), cc.quoteExactInputAtBlock(amountRaw, p.side === "sell", head), cc.getMigrationProgressAtBlock(head)]);
+  const prog = await cc.getMigrationProgressAtBlock(head);
+  if (prog.migrated) throw new Error(`${symbol} has graduated to a pool; curve quotes are closed`);
+  const [state, q] = await Promise.all([cc.getStateAtBlock(head), cc.quoteExactInputAtBlock(amountRaw, p.side === "sell", head)]);
   const feeDec = await feeDecimals(pc, state.configId, p.side, Number(decimals));
   const wallet = p.wallet ?? (giwaSignerKey() ? (await import("viem/accounts")).privateKeyToAccount(giwaSignerKey()!).address : null);
   let walletBalances: TokenQuote["walletBalances"] = null;
@@ -247,6 +262,7 @@ export async function quoteToken(p: { token: Address; side: "buy" | "sell"; amou
     amountLeft: viem.formatUnits(q.amountLeft, inDecimals),
     feeBps: state.currentFeeBps,
     graduated: prog.migrated,
+    readyToGraduate: prog.ready,
     graduationProgressBps: prog.progressBps,
     wethRaised: viem.formatEther(prog.current),
     graduationThresholdWeth: viem.formatEther(prog.target),
@@ -265,28 +281,50 @@ export interface TradeResult {
   swapTx: string;
 }
 
-/** Exact-input curve trade. A buy wraps any missing WETH from ETH first. */
+/**
+ * Exact-input curve trade. Everything that can fail without moving funds runs
+ * first (curve state, quote, plan, balances); then a buy wraps only the missing
+ * WETH, approvals are exact, and the swap is sent.
+ */
 export async function tradeOnCurve(p: { token: Address; curve?: Address; side: "buy" | "sell"; amountRaw: bigint; slippageBps: number }): Promise<TradeResult> {
+  if (p.amountRaw <= 0n) throw new Error("amount rounds to zero for this token's decimals");
   const m = await sdk();
   const { viem, pc, wc, account } = await clients(true);
   const c = await core();
   const curve = p.curve ?? (await curveForToken(p.token));
   const baseForQuote = p.side === "sell";
-  const decimals = Number(await pc.readContract({ address: p.token, abi: erc20Abi, functionName: "decimals" }));
+  const [decimals, symbol] = await Promise.all([
+    pc.readContract({ address: p.token, abi: erc20Abi, functionName: "decimals" }).then(Number),
+    pc.readContract({ address: p.token, abi: erc20Abi, functionName: "symbol" }) as Promise<string>,
+  ]);
   const cc = new m.AmmoraV4LaunchCurveClient(pc, curve, { launchFactory: c.launchFactory, feePolicy: c.feePolicy });
 
-  let wrapTx: string | null = null;
-  if (!baseForQuote) {
-    const weth = (await pc.readContract({ address: WETH, abi: erc20Abi, functionName: "balanceOf", args: [account!] })) as bigint;
-    if (weth < p.amountRaw) {
-      const r = await send(pc, wc!, account!, { to: WETH, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "deposit" }), value: p.amountRaw - weth });
-      wrapTx = r.transactionHash;
-    }
-  }
+  const head = await pc.getBlockNumber();
+  const prog = await cc.getMigrationProgressAtBlock(head);
+  if (prog.migrated) throw new Error(`${symbol} has graduated to a pool; curve trading is closed`);
+  if (prog.ready) throw new Error(`${symbol}'s curve is full and waiting to graduate; trading resumes on its pool after migration`);
 
-  const fresh = await cc.quoteExactInput(p.amountRaw, baseForQuote);
+  const fresh = await cc.quoteExactInputAtBlock(p.amountRaw, baseForQuote, head);
   const fill = m.classifyAmmoraV4ExactInputFill(fresh, baseForQuote);
   if (fill.kind === "terminal-dust") throw new Error("the curve is at its graduation boundary; this trade would return nothing");
+  if (fill.kind === "partial") {
+    const max = viem.formatUnits(fill.consumedAmountIn, baseForQuote ? decimals : 18);
+    throw new Error(`the curve can only take ${max} ${baseForQuote ? symbol : "WETH"} of this ${p.side} right now; retry with that amount or less`);
+  }
+
+  const inToken = baseForQuote ? p.token : WETH;
+  const [ethBal, inBal] = await Promise.all([
+    pc.getBalance({ address: account! }),
+    pc.readContract({ address: inToken, abi: erc20Abi, functionName: "balanceOf", args: [account!] }) as Promise<bigint>,
+  ]);
+  if (baseForQuote && inBal < p.amountRaw) {
+    throw new Error(`not enough ${symbol}: have ${viem.formatUnits(inBal, decimals)}, need ${viem.formatUnits(p.amountRaw, decimals)}`);
+  }
+  const wrapNeeded = baseForQuote ? 0n : (inBal < p.amountRaw ? p.amountRaw - inBal : 0n);
+  if (wrapNeeded > ethBal) {
+    throw new Error(`not enough ETH on ${GIWA.name}: need ${viem.formatEther(wrapNeeded)} ETH to wrap plus gas, have ${viem.formatEther(ethBal)}. Top up from a GIWA Sepolia faucet.`);
+  }
+
   const plan = await cc.planSwapExactInput({
     includedAmountIn: p.amountRaw,
     baseForQuote,
@@ -295,6 +333,11 @@ export async function tradeOnCurve(p: { token: Address; curve?: Address; side: "
     recipient: account!,
     deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
   });
+  let wrapTx: string | null = null;
+  if (wrapNeeded > 0n) {
+    const r = await send(pc, wc!, account!, { to: WETH, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "deposit" }), value: wrapNeeded });
+    wrapTx = r.transactionHash;
+  }
   let approveTx: string | null = null;
   for (const req of plan.approvalRequirements) {
     approveTx = (await ensureAllowance(pc, wc!, account!, req.token, req.spender, req.amount, req.resetToZero)) ?? approveTx;
@@ -303,13 +346,13 @@ export async function tradeOnCurve(p: { token: Address; curve?: Address; side: "
   const swap = m.parseAmmoraV4SwapReceipt(receipt, curve, { trader: account!, recipient: account!, baseForQuote, requestedAmountIn: p.amountRaw, minimumAmountOut: plan.quote.minimumAmountOut });
   const inDec = baseForQuote ? decimals : 18;
   const outDec = baseForQuote ? 18 : decimals;
-  const feeDec = await feeDecimals(pc, (await cc.getState()).configId, p.side, decimals);
+  const feeDec = await feeDecimals(pc, (await cc.getStateAtBlock(head)).configId, p.side, decimals);
   return {
     side: p.side,
     amountIn: viem.formatUnits(swap.consumedAmountIn, inDec),
     amountOut: viem.formatUnits(swap.amountOut, outDec),
     fee: viem.formatUnits(swap.fee, feeDec),
-    feeAsset: feeDec === 18 ? "WETH" : "token",
+    feeAsset: feeDec === 18 ? "WETH" : symbol,
     wrapTx, approveTx,
     swapTx: receipt.transactionHash,
   };
@@ -319,7 +362,9 @@ export async function tradeOnCurve(p: { token: Address; curve?: Address; side: "
 export async function parseTradeAmount(token: Address, side: "buy" | "sell", amount: string): Promise<bigint> {
   const { viem, pc } = await clients(false);
   const decimals = side === "buy" ? 18 : Number(await pc.readContract({ address: token, abi: erc20Abi, functionName: "decimals" }));
-  return viem.parseUnits(amount, decimals);
+  const raw = viem.parseUnits(amount, decimals);
+  if (raw <= 0n) throw new Error(`amount ${amount} rounds to zero at ${decimals} decimals`);
+  return raw;
 }
 
 /** The signer's address, or null (no RPC). */

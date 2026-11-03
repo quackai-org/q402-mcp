@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import { consentGate } from "../consent.js";
-import { GIWA, giwaSignerAddress, launchConfigId, launchToken, readLaunchConfig, tokenUrl, txUrl } from "../giwa/ammora.js";
+import { FIRST_BUY_SLIPPAGE_BPS, GIWA, giwaSignerAddress, launchConfigId, launchToken, readLaunchConfig, tokenUrl, txUrl } from "../giwa/ammora.js";
 
 const ETH_AMOUNT_RE = /^(?=.*[1-9])\d{1,6}(\.\d{1,18})?$/;
 
@@ -81,13 +81,13 @@ export async function runTokenLaunch(input: Input) {
     });
   }
 
+  const signer = await giwaSignerAddress();
+  if (!signer) return text("No GIWA signer key configured. Set Q402_GIWA_PRIVATE_KEY in ~/.q402/mcp.env (a testnet-only key funded from a GIWA Sepolia faucet).");
   const consent = consentGate(
-    { t: "giwa_launch", name: input.name, symbol: input.symbol, meta: metadataFor(input), cfg: configId.toString(), buy: input.firstBuyEth ?? null },
+    { t: "giwa_launch", from: signer.toLowerCase(), name: input.name, symbol: input.symbol, meta: metadataFor(input), cfg: configId.toString(), buy: input.firstBuyEth ?? null },
     input.consentToken,
   );
   if (input.confirm !== true || !consent.ok) {
-    const signer = await giwaSignerAddress();
-    if (!signer) return text("No GIWA signer key configured. Set Q402_GIWA_PRIVATE_KEY in ~/.q402/mcp.env (a testnet-only key funded from a GIWA Sepolia faucet).");
     const cfg = await readLaunchConfig(configId);
     if (!cfg.enabled) return text(`Ammora launch Config ${cfg.configId} is disabled. Pass another configId.`);
     const { raw: _raw, ...config } = cfg;
@@ -95,7 +95,7 @@ export async function runTokenLaunch(input: Input) {
       `Will launch ${input.name} (${input.symbol}) on ${GIWA.name} from ${signer} using Ammora Config ${cfg.configId} ` +
         `(WETH curve, ${cfg.tokenDecimals} decimals, graduates at ${cfg.graduationThresholdWeth} WETH, creator gets ` +
         `${cfg.creatorFeeShareBps / 100}% of the non-protocol trading fees)` +
-        (input.firstBuyEth ? `, then buy ${input.firstBuyEth} ETH of it.` : ".") +
+        (input.firstBuyEth ? `, then buy ${input.firstBuyEth} ETH of it (max slippage ${FIRST_BUY_SLIPPAGE_BPS / 100}%).` : ".") +
         ` Testnet only, gas is faucet ETH.\n\nConfig: ${JSON.stringify(config)}\n\n` +
         `Confirm with the user, then re-call with sandbox:false, confirm:true AND consentToken="${consent.ok ? "" : consent.newToken}".`,
     );

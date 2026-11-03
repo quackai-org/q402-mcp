@@ -51,10 +51,10 @@ export async function runTokenTrade(input: Input) {
     return text(JSON.stringify({ sandbox: true, chain: GIWA.name, ...input, note: "Sandbox response, nothing was sent. Re-call with sandbox:false to preview a real GIWA Sepolia trade." }, null, 2));
   }
 
-  const consent = consentGate({ t: "giwa_trade", token: input.token.toLowerCase(), side: input.side, amount: input.amount, slip: input.slippageBps }, input.consentToken);
+  const signer = await giwaSignerAddress();
+  if (!signer) return text("No GIWA signer key configured. Set Q402_GIWA_PRIVATE_KEY in ~/.q402/mcp.env (a testnet-only key funded from a GIWA Sepolia faucet).");
+  const consent = consentGate({ t: "giwa_trade", from: signer.toLowerCase(), token: input.token.toLowerCase(), side: input.side, amount: input.amount, slip: input.slippageBps }, input.consentToken);
   if (input.confirm !== true || !consent.ok) {
-    const signer = await giwaSignerAddress();
-    if (!signer) return text("No GIWA signer key configured. Set Q402_GIWA_PRIVATE_KEY in ~/.q402/mcp.env (a testnet-only key funded from a GIWA Sepolia faucet).");
     try {
       const q = await quoteToken({ token: input.token as `0x${string}`, side: input.side, amount: input.amount, wallet: signer as `0x${string}` });
       const inAsset = input.side === "buy" ? "ETH" : q.symbol;
@@ -85,6 +85,7 @@ export async function runTokenTrade(input: Input) {
       },
     }, null, 2));
   } catch (e) {
-    return { ...text(`Trade failed: ${e instanceof Error ? e.message : String(e)}`), isError: true };
+    const why = e instanceof Error ? e.message : String(e);
+    return { ...text(`Trade failed: ${why}. Any ETH already wrapped for this buy stays in the wallet as WETH; check balances with q402_token_quote before retrying.`), isError: true };
   }
 }
