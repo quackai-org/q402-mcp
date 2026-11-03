@@ -5,7 +5,7 @@
  */
 
 import { z } from "zod";
-import { quoteToken, tokenUrl } from "../giwa/ammora.js";
+import { errorText, quoteToken, tokenUrl } from "../giwa/ammora.js";
 
 export const TokenQuoteInputSchema = z.object({
   token: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("Token address (from q402_token_launch)"),
@@ -37,6 +37,6 @@ export async function runTokenQuote(input: z.infer<typeof TokenQuoteInputSchema>
     const q = await quoteToken({ token: input.token as `0x${string}`, side: input.side, amount: input.amount, wallet: input.wallet as `0x${string}` | undefined });
     return { content: [{ type: "text" as const, text: JSON.stringify({ ...q, link: tokenUrl(q.token) }, null, 2) }] };
   } catch (e) {
-    return { content: [{ type: "text" as const, text: `Quote failed: ${e instanceof Error ? e.message : String(e)}` }], isError: true };
+    return { content: [{ type: "text" as const, text: `Quote failed: ${errorText(e)}` }], isError: true };
   }
 }

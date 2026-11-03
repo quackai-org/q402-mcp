@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import { consentGate } from "../consent.js";
-import { FIRST_BUY_SLIPPAGE_BPS, GIWA, giwaSignerAddress, launchConfigId, launchToken, readLaunchConfig, tokenUrl, txUrl } from "../giwa/ammora.js";
+import { errorText, FIRST_BUY_SLIPPAGE_BPS, GIWA, GiwaTxError, giwaSignerAddress, launchConfigId, launchToken, readLaunchConfig, tokenUrl, txUrl } from "../giwa/ammora.js";
 
 const ETH_AMOUNT_RE = /^(?=.*[1-9])\d{1,6}(\.\d{1,18})?$/;
 
@@ -81,24 +81,35 @@ export async function runTokenLaunch(input: Input) {
     });
   }
 
-  const signer = await giwaSignerAddress();
+  let signer: string | null;
+  try {
+    signer = await giwaSignerAddress();
+  } catch (e) {
+    return { ...text(errorText(e)), isError: true };
+  }
   if (!signer) return text("No GIWA signer key configured. Set Q402_GIWA_PRIVATE_KEY in ~/.q402/mcp.env (a testnet-only key funded from a GIWA Sepolia faucet).");
   const consent = consentGate(
     { t: "giwa_launch", from: signer.toLowerCase(), name: input.name, symbol: input.symbol, meta: metadataFor(input), cfg: configId.toString(), buy: input.firstBuyEth ?? null },
     input.consentToken,
   );
   if (input.confirm !== true || !consent.ok) {
-    const cfg = await readLaunchConfig(configId);
-    if (!cfg.enabled) return text(`Ammora launch Config ${cfg.configId} is disabled. Pass another configId.`);
-    const { raw: _raw, ...config } = cfg;
-    return text(
-      `Will launch ${input.name} (${input.symbol}) on ${GIWA.name} from ${signer} using Ammora Config ${cfg.configId} ` +
-        `(WETH curve, ${cfg.tokenDecimals} decimals, graduates at ${cfg.graduationThresholdWeth} WETH, creator gets ` +
-        `${cfg.creatorFeeShareBps / 100}% of the non-protocol trading fees)` +
-        (input.firstBuyEth ? `, then buy ${input.firstBuyEth} ETH of it (max slippage ${FIRST_BUY_SLIPPAGE_BPS / 100}%).` : ".") +
-        ` Testnet only, gas is faucet ETH.\n\nConfig: ${JSON.stringify(config)}\n\n` +
-        `Confirm with the user, then re-call with sandbox:false, confirm:true AND consentToken="${consent.ok ? "" : consent.newToken}".`,
-    );
+    try {
+      const cfg = await readLaunchConfig(configId);
+      if (!cfg.enabled) return text(`Ammora launch Config ${cfg.configId} is disabled. Pass another configId.`);
+      const { raw: _raw, ...config } = cfg;
+      return text(
+        `Will launch ${input.name} (${input.symbol}) on ${GIWA.name} from ${signer} using Ammora Config ${cfg.configId} ` +
+          `(WETH curve, ${cfg.tokenDecimals} decimals, graduates at ${cfg.graduationThresholdWeth} WETH, creator gets ` +
+          `${cfg.creatorFeeShareBps / 100}% of the non-protocol trading fees)` +
+          (input.firstBuyEth
+            ? `, then buy ${input.firstBuyEth} ETH of it in a second transaction (max slippage ${FIRST_BUY_SLIPPAGE_BPS / 100}% from a fresh quote; another wallet can trade in between).`
+            : ".") +
+          ` Testnet only, gas is faucet ETH.\n\nConfig: ${JSON.stringify(config)}\n\n` +
+          `Confirm with the user, then re-call with sandbox:false, confirm:true AND consentToken="${consent.ok ? "" : consent.newToken}".`,
+      );
+    } catch (e) {
+      return { ...text(`Preview failed: ${errorText(e)}`), isError: true };
+    }
   }
 
   try {
@@ -111,8 +122,13 @@ export async function runTokenLaunch(input: Input) {
         launchTx: txUrl(r.launchTx),
         ...(r.firstBuy ? { firstBuyTx: txUrl(r.firstBuy.swapTx) } : {}),
       },
+      ...(r.firstBuyError ? { note: "The token launched; only the first buy did not complete. Do not launch again. Check firstBuySent before buying with q402_token_trade." } : {}),
     });
   } catch (e) {
-    return { ...text(`Launch failed: ${e instanceof Error ? e.message : String(e)}`), isError: true };
+    if (e instanceof GiwaTxError) {
+      const lines = e.sent.map(s => `- ${s.step}: ${s.status} ${txUrl(s.hash)}`).join("\n");
+      return { ...text(`Launch did not complete: ${errorText(e)}\nAlready sent:\n${lines}\nDo not launch again until these are checked.`), isError: true };
+    }
+    return { ...text(`Launch not sent: ${errorText(e)}`), isError: true };
   }
 }
