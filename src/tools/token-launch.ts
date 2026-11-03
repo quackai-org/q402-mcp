@@ -90,8 +90,9 @@ export async function runTokenLaunch(input: Input) {
   if (!signer) return text("No GIWA signer key configured. Set Q402_GIWA_PRIVATE_KEY in ~/.q402/mcp.env (a testnet-only key funded from a GIWA Sepolia faucet).");
   const intent = { t: "giwa_launch", from: signer.toLowerCase(), name: input.name, symbol: input.symbol, meta: metadataFor(input), cfg: configId.toString(), buy: input.firstBuyEth ?? null };
   // A token is only spent on an actual confirm; any other call previews and issues a fresh one.
-  const approved = input.confirm === true && input.consentToken ? consentGate(intent, input.consentToken).ok : false;
-  if (!approved) {
+  const gate = input.confirm === true && input.consentToken ? consentGate(intent, input.consentToken) : null;
+  if (!gate?.ok) {
+    const why = gate && !gate.ok ? `The consent token was not accepted (${gate.reason}), so nothing was sent. Fresh preview:\n\n` : "";
     try {
       const cfg = await readLaunchConfig(configId);
       if (!cfg.enabled) return text(`Ammora launch Config ${cfg.configId} is disabled. Pass another configId.`);
@@ -99,6 +100,7 @@ export async function runTokenLaunch(input: Input) {
       const consent = consentGate(intent, undefined);
       const { raw: _raw, ...config } = cfg;
       return text(
+        why +
         `Will launch ${input.name} (${input.symbol}) on ${GIWA.name} from ${signer} using Ammora Config ${cfg.configId} ` +
           `(WETH curve, ${cfg.tokenDecimals} decimals, graduates at ${cfg.graduationThresholdWeth} WETH, creator gets ` +
           `${cfg.creatorFeeShareBps / 100}% of the non-protocol trading fees)` +

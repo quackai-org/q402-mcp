@@ -70,9 +70,12 @@ export async function runTokenTrade(input: Input) {
   const token = input.token as `0x${string}`;
 
   // Execute only when the caller echoes the previewed minimum together with its token.
-  if (input.confirm === true && input.minAmountOut && input.consentToken) {
-    const consent = consentGate(intentFor(input, signer, input.minAmountOut), input.consentToken);
-    if (consent.ok) {
+  let why = "";
+  if (input.confirm === true && input.consentToken) {
+    const minOut = input.minAmountOut;
+    const consent = minOut ? consentGate(intentFor(input, signer, minOut), input.consentToken) : null;
+    if (!consent?.ok) why = `The consent token was not accepted (${consent && !consent.ok ? consent.reason : "minAmountOut missing"}), so nothing was sent. Fresh preview:\n\n`;
+    if (consent?.ok && minOut) {
       try {
         const { inDecimals, outDecimals } = await tradeDecimals(token, input.side);
         const r = await tradeOnCurve({
@@ -80,7 +83,7 @@ export async function runTokenTrade(input: Input) {
           side: input.side,
           amountRaw: await parseAmount(input.amount, inDecimals),
           slippageBps: input.slippageBps,
-          minAmountOutRaw: await parseAmount(input.minAmountOut, outDecimals),
+          minAmountOutRaw: await parseAmount(minOut, outDecimals),
         });
         return text(JSON.stringify({
           chain: GIWA.name,
@@ -101,7 +104,8 @@ export async function runTokenTrade(input: Input) {
     const inAsset = input.side === "buy" ? "ETH" : q.symbol;
     const outAsset = input.side === "buy" ? q.symbol : "WETH";
     return text(
-      `Will ${input.side} on ${GIWA.name} from ${signer}: ${q.amountIn} ${inAsset} -> about ${q.amountOut} ${outAsset}, ` +
+      why +
+      `Will ${input.side} on ${GIWA.name} from ${signer}:${q.amountIn} ${inAsset} -> about ${q.amountOut} ${outAsset}, ` +
         `at least ${q.minAmountOut} ${outAsset} (fee ${q.fee} ${q.feeAsset}, max slippage ${input.slippageBps / 100}%). ` +
         `Curve ${q.graduationProgressBps / 100}% of the way to graduation. Balances: ${JSON.stringify(q.walletBalances)}. Testnet only.\n\n` +
         `Confirm with the user, then re-call with sandbox:false, confirm:true, minAmountOut="${q.minAmountOut}" AND consentToken="${consent.ok ? "" : consent.newToken}".`,

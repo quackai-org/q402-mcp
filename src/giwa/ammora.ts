@@ -156,13 +156,16 @@ function readSide() {
   return readClient;
 }
 
+/** One wallet client per signer, so viem's per-client capability probes run once. */
+let walletFor: { address: Address; wc: WalletClient } | null = null;
+
 async function clients(withSigner: boolean) {
   const { viem, pc, chain, transport } = await readSide();
   if (!withSigner) return { viem, pc, wc: null, acct: null, account: null };
   const acct = await signerAccount();
   if (!acct) throw new Error("No GIWA signer key. Set Q402_GIWA_PRIVATE_KEY to a testnet-only key funded from a GIWA Sepolia faucet.");
-  const wc = viem.createWalletClient({ account: acct, chain, transport }) as WalletClient;
-  return { viem, pc, wc, acct, account: acct.address };
+  if (walletFor?.address !== acct.address) walletFor = { address: acct.address, wc: viem.createWalletClient({ account: acct, chain, transport }) as WalletClient };
+  return { viem, pc, wc: walletFor.wc, acct, account: acct.address };
 }
 
 /**
@@ -201,13 +204,22 @@ async function gasReserve(pc: PublicClient, txCount: number): Promise<bigint> {
  * Once anything has been broadcast, every later failure is raised as
  * GiwaTxError with the hashes sent so far, never as a plain "not sent" error.
  */
-async function afterBroadcast<T>(sent: SentTx[], f: () => Promise<T>): Promise<T> {
+async function afterBroadcast<T>(sent: SentTx[], label: string, f: () => Promise<T>): Promise<T> {
   try {
     return await f();
   } catch (e) {
     if (e instanceof GiwaTxError || sent.length === 0) throw e;
-    throw new GiwaTxError(errorText(e), sent);
+    throw new GiwaTxError(`${label} failed: ${errorText(e)}`, sent);
   }
+}
+
+/** True when the node itself answered with a JSON-RPC error (not a transport failure or timeout). */
+function isNodeRejection(e: unknown): boolean {
+  const walk = (e as { walk?: (fn: (x: unknown) => boolean) => unknown })?.walk;
+  if (typeof walk !== "function") return false;
+  const has = (pred: (x: unknown) => boolean) => Boolean(walk.call(e, pred));
+  if (has(x => /HttpRequestError|TimeoutError|WebSocketRequestError/.test((x as Error)?.name ?? ""))) return false;
+  return has(x => typeof (x as { code?: unknown })?.code === "number");
 }
 
 /**
@@ -217,7 +229,7 @@ async function afterBroadcast<T>(sent: SentTx[], f: () => Promise<T>): Promise<T
  * timeout is raised as GiwaTxError with everything sent so far.
  */
 async function send(pc: PublicClient, wc: WalletClient, acct: LocalAccount, step: string, sent: SentTx[], tx: { to: Address; data: Hex; value?: bigint }): Promise<TransactionReceipt> {
-  return afterBroadcast(sent, async () => {
+  return afterBroadcast(sent, step, async () => {
     const viem = await import("viem");
     await pc.call({ account: acct.address, to: tx.to, data: tx.data, value: tx.value ?? 0n });
     const request = await wc.prepareTransactionRequest({ account: acct, chain: wc.chain, to: tx.to, data: tx.data, value: tx.value ?? 0n });
@@ -228,11 +240,21 @@ async function send(pc: PublicClient, wc: WalletClient, acct: LocalAccount, step
     try {
       await pc.sendRawTransaction({ serializedTransaction: signed });
     } catch (e) {
-      // The node may have accepted it even though the response failed; only drop it when it is unknown to the node.
-      const seen = await pc.getTransaction({ hash }).catch(() => null);
-      if (!seen) {
+      // Drop the entry only when the node answered with a rejection AND does not know the hash.
+      // A transport failure or timeout may hide an accepted transaction, so it stays "unknown".
+      let lookup: "found" | "not-found" | "failed" = "failed";
+      try {
+        await pc.getTransaction({ hash });
+        lookup = "found";
+      } catch (le) {
+        if ((le as Error)?.name === "TransactionNotFoundError") lookup = "not-found";
+      }
+      if (lookup === "not-found" && isNodeRejection(e)) {
         sent.pop();
         throw e;
+      }
+      if (lookup !== "found") {
+        throw new GiwaTxError(`${step} may have been broadcast (${errorText(e)}). Status unknown: check ${txUrl(hash)} before retrying.`, sent);
       }
     }
     let replaced = false;
@@ -587,9 +609,9 @@ async function tradeUnlocked(p: TradeParams): Promise<TradeResult> {
     // The approved floor wins over the slippage setting: tighten slippage so the
     // swap's on-chain minimum is at least the floor, or stop if the market is below it.
     const out = plan.quote.amountOut;
-    const tighter = out > floor ? Number(((out - floor) * 10_000n) / out) : -1;
-    if (tighter >= 1) plan = await planWith(tighter);
-    if (tighter < 1 || plan.quote.minimumAmountOut < floor) {
+    const tighter = out >= floor ? Number(((out - floor) * 10_000n) / out) : -1;
+    if (tighter >= 0) plan = await planWith(tighter);
+    if (tighter < 0 || plan.quote.minimumAmountOut < floor) {
       throw new Error(
         `the price moved since the preview: this ${p.side} now returns about ${viem.formatUnits(plan.quote.amountOut, outDec)}, ` +
           `at or below the approved minimum of ${viem.formatUnits(floor, outDec)}. Nothing was sent; quote again.`,
@@ -598,7 +620,7 @@ async function tradeUnlocked(p: TradeParams): Promise<TradeResult> {
   }
 
   const sent: SentTx[] = [];
-  const receipt = await afterBroadcast(sent, async () => {
+  const receipt = await afterBroadcast(sent, `${p.side} after earlier steps`, async () => {
     if (wrapNeeded > 0n) {
       await send(pc, wc!, acct!, "wrap", sent, { to: WETH, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "deposit" }), value: wrapNeeded });
     }
