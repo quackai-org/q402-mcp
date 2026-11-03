@@ -183,7 +183,7 @@ Then export the values in `~/.zshrc` / `~/.bashrc`. See the [Codex config refere
 
 ## Tools exposed
 
-**49 tools, grouped by capability.** Read-only by default; live mode needs a live API key, a signing path, and `Q402_ENABLE_REAL_PAYMENTS=1`. Rows marked `live mode` move funds and need an explicit in-chat confirmation.
+**52 tools, grouped by capability.** Read-only by default; live mode needs a live API key, a signing path, and `Q402_ENABLE_REAL_PAYMENTS=1`. Rows marked `live mode` move funds and need an explicit in-chat confirmation.
 
 | Tool | Auth | Purpose |
 |---|---|---|
@@ -223,6 +223,10 @@ Then export the values in `~/.zshrc` / `~/.bashrc`. See the [Codex config refere
 | `q402_yield_deposit` | live mode | Supply the Agent Wallet's stablecoins into Q402 Yield's curated lending market per chain: BNB (USDC/USDT) or Base (USDC only). Mode C. Requires `confirm: true`; sandbox-by-default. |
 | `q402_yield_withdraw` | live mode | Withdraw supplied stablecoins out of Q402 Yield (curated lending markets on BNB and Base) back to the Agent Wallet (`amount: "max"` = max currently redeemable, which vault caps or queues can leave below the full position). Mode C. Requires `confirm: true`; sandbox-by-default. |
 | `q402_yield_cancel` | live mode | Cancel a pending Zircuit Finance withdraw request on Base. Zircuit withdrawals are queued (usually within 24 hours, up to 14 days); a canceled request returns the shares to the position. Mode C. Requires `confirm: true`; sandbox-by-default. |
+| **Token launches (Ammora, GIWA Sepolia testnet)** | | |
+| `q402_token_launch` | giwa key | Launch a token on GIWA Sepolia through the Ammora SDK: the token starts on an Ammora bonding curve priced in WETH (enabled launch Config, default 21) and the launching wallet earns the Config's creator share of trading fees. Optional first buy in the same call. Signed locally by `Q402_GIWA_PRIVATE_KEY` (testnet-only key, faucet ETH for gas). Two-phase consent (`consentToken`); sandbox-by-default. |
+| `q402_token_quote` | none | Exact-input buy or sell quote on the token's curve, graduation progress, and the wallet's ETH / WETH / token balances. Read-only. |
+| `q402_token_trade` | giwa key | Buy (ETH, wrapped to WETH automatically) or sell an Ammora-launched token on its curve with exact approvals. The preview's minimum output is bound into the consent and enforced on-chain; nothing is sent if the price moved below it. Two-phase consent; sandbox-by-default. |
 | **Staking** | | |
 | `q402_stake` | live mode | Gasless Q (QuackAI) staking into QuackAiStake on BNB Chain. Lock tiers 0-3 (30d/10%, 60d/15%, 120d/32%, 180d/40% APR). `amount: "max"` stakes the whole Q balance. Mode C. Requires `confirm: true`; sandbox-by-default. |
 | `q402_unstake` | live mode | Gasless unstake of matured Q on BNB. Per-record: exit one stake by index (`ith`) or `all: true` for every matured stake. Mode C. Requires `confirm: true`; sandbox-by-default. |
@@ -247,7 +251,7 @@ Then export the values in `~/.zshrc` / `~/.bashrc`. See the [Codex config refere
 | `q402_x402_fetch` | live mode | Fetch any x402-gated URL and handle HTTP 402 automatically: validates Base USDC payment option, guards against excess spend, signs EIP-3009 TransferWithAuthorization, and retries with the correct payment header (PAYMENT-SIGNATURE for v2 servers, X-PAYMENT for v1 legacy). Non-402 responses pass through unchanged. Returns `status:"settled_no_delivery"` (`fundsMoved:true, retrySafe:false`) when a txHash in the response confirms funds moved but the seller returned an error. Returns `status:"settled_status_unknown"` (`fundsMovedUnknown:true, retrySafe:false`) when no settlement proof exists — funds may or may not have moved. Do NOT retry either outcome. |
 | `q402_governance_analyze` | live mode | Paid governance proposal analysis. Paste a snapshot.org / snapshot.box link (or raw text) and optionally describe your priority in plain language; get a vote recommendation (For / Against / Abstain), five dimension ratings, and the reasoning. Pass `language` (e.g. `"zh"`) to receive results in the user's language. $0.05 USDC per call on Base via x402. |
 
-`q402_pay` + `q402_batch_pay` + `q402_bridge_send` + `q402_yield_deposit` + `q402_yield_withdraw` + `q402_yield_cancel` + `q402_stake` + `q402_unstake` + `q402_request_pay` require explicit in-chat confirmation. Batch confirmation = full batch, not per-row.
+`q402_pay` + `q402_batch_pay` + `q402_bridge_send` + `q402_yield_deposit` + `q402_yield_withdraw` + `q402_yield_cancel` + `q402_stake` + `q402_unstake` + `q402_request_pay` + `q402_token_launch` + `q402_token_trade` require explicit in-chat confirmation. Batch confirmation = full batch, not per-row.
 
 > Note: `q402_pay` expects a 0x address; ENS is not resolved server-side, so resolve it client-side first.
 > Per-chain Gas Tank balances + full TX history live in the [dashboard](https://q402.quackai.ai/dashboard) (wallet-signature only).
@@ -397,6 +401,9 @@ Combined with the two-phase `consentToken` + live-mode env, a **stablecoin** pay
 | `Q402_BUILDER_CODE` | optional | Base Builder Code (1–32 lowercase letters/numbers/underscores, e.g. `bc_fu2v7kgf`). Set to your registered Builder Code to attach on-chain ERC-8021 attribution to every `q402_x402_fetch` payment via the x402 `extensions.builder-code` field. |
 | `Q402_DISABLE_PRECHECK` | optional | Set to `1` to disable the automatic pre-check trust-check that runs before outgoing payments in live mode. When unset (default), pre-check runs automatically for first-time counterparties and payments ≥ $1. The pre-check fee is $0.02; verdicts are cached 7 days (no repeat charge within TTL). The pre-check never blocks the main transaction. |
 | `Q402_RELAY_BASE_URL` | optional | Defaults to `https://q402.quackai.ai/api`. Override for self-hosted Q402. |
+| `Q402_GIWA_PRIVATE_KEY` | token launches | Hex private key that signs `q402_token_launch` / `q402_token_trade` on GIWA Sepolia (testnet). Use a dedicated testnet-only key funded from a GIWA Sepolia faucet; there is no fallback to the Mode A/B keys. **Never share. Never paste in chat.** |
+| `Q402_GIWA_LAUNCH_CONFIG_ID` | optional | Ammora launch Config for `q402_token_launch`. Defaults to `21` (an enabled WETH Config). |
+| `Q402_GIWA_RPC_URL` | optional | GIWA Sepolia RPC. Defaults to `https://sepolia-rpc.giwa.io` (public, rate-limited). |
 
 <details>
 <summary>Migrating from legacy single-key setups</summary>

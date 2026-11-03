@@ -1,7 +1,7 @@
 /**
  * @quackai/q402-mcp - MCP server entry point (stdio transport).
  *
- * Exposes 49 tools to any MCP-compatible AI client (Claude Desktop,
+ * Exposes 52 tools to any MCP-compatible AI client (Claude Desktop,
  * Claude Code, OpenAI Codex CLI, Cursor, Cline, …):
  *
  *   q402_doctor             read-only, no key - first-install onboarding +
