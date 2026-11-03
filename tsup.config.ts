@@ -12,5 +12,5 @@ export default defineConfig({
   banner: { js: "#!/usr/bin/env node" },
   // ethers + MCP SDK kept external so the published bundle stays small;
   // npm/npx resolves them at install time.
-  external: ["@modelcontextprotocol/sdk", "ethers", "zod"],
+  external: ["@modelcontextprotocol/sdk", "ethers", "zod", "viem", "@ammora-protocol/sdk"],
 });

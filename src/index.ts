@@ -124,6 +124,9 @@ import { YIELD_POSITIONS_TOOL, YieldPositionsInputSchema, runYieldPositions } fr
 import { YIELD_DEPOSIT_TOOL,   YieldDepositInputSchema,   runYieldDeposit }   from "./tools/yield-deposit.js";
 import { YIELD_WITHDRAW_TOOL,  YieldWithdrawInputSchema,  runYieldWithdraw }  from "./tools/yield-withdraw.js";
 import { YIELD_CANCEL_TOOL,    YieldCancelInputSchema,    runYieldCancel }    from "./tools/yield-cancel.js";
+import { TOKEN_LAUNCH_TOOL,    TokenLaunchInputSchema,    runTokenLaunch }    from "./tools/token-launch.js";
+import { TOKEN_QUOTE_TOOL,     TokenQuoteInputSchema,     runTokenQuote }     from "./tools/token-quote.js";
+import { TOKEN_TRADE_TOOL,     TokenTradeInputSchema,     runTokenTrade }     from "./tools/token-trade.js";
 import { STAKE_TOOL, StakeInputSchema, runStake, UNSTAKE_TOOL, UnstakeInputSchema, runUnstake } from "./tools/stake.js";
 import { STAKE_POSITIONS_TOOL, StakePositionsInputSchema, runStakePositions } from "./tools/stake-positions.js";
 import {
@@ -271,6 +274,12 @@ async function main(): Promise<void> {
       YIELD_WITHDRAW_TOOL,
       // Zircuit (base) withdrawals are queued; cancel a pending request.
       YIELD_CANCEL_TOOL,
+      // Ammora token launches on GIWA Sepolia (testnet): launch a token on a
+      // WETH bonding curve, quote it, and buy / sell it. Signed locally by the
+      // GIWA signer key; launch + trade are confirm-gated like q402_pay.
+      TOKEN_LAUNCH_TOOL,
+      TOKEN_QUOTE_TOOL,
+      TOKEN_TRADE_TOOL,
       // Gasless Q (QuackAI) staking into QuackAiStake on BNB (server-signed).
       // stake (incl. "max"), per-record unstake (exit by index / all matured),
       // and a read-only positions snapshot (indices + exitable flags).
@@ -437,6 +446,15 @@ async function main(): Promise<void> {
         case "q402_yield_cancel": {
           const parsed = YieldCancelInputSchema.parse(args ?? {});
           return await runYieldCancel(parsed);
+        }
+        case "q402_token_launch": {
+          return await runTokenLaunch(TokenLaunchInputSchema.parse(args ?? {}));
+        }
+        case "q402_token_quote": {
+          return await runTokenQuote(TokenQuoteInputSchema.parse(args ?? {}));
+        }
+        case "q402_token_trade": {
+          return await runTokenTrade(TokenTradeInputSchema.parse(args ?? {}));
         }
         case "q402_stake": {
           const parsed = StakeInputSchema.parse(args ?? {});
