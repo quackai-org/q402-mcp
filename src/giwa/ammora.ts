@@ -17,7 +17,7 @@
  * Launch Config: Q402_GIWA_LAUNCH_CONFIG_ID (default 21, an enabled WETH Config).
  */
 
-import type { Address, Hex, PublicClient, TransactionReceipt, WalletClient } from "viem";
+import type { Address, Hex, LocalAccount, PublicClient, TransactionReceipt, WalletClient } from "viem";
 import { ENV } from "../config.js";
 
 export const GIWA = {
@@ -59,11 +59,20 @@ export function giwaSignerKey(): Hex | null {
   return (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
 }
 
-/** The signer's address, or null when no GIWA key is configured (no RPC). */
-export async function giwaSignerAddress(): Promise<string | null> {
+/** The local signing account, or null when no GIWA key is configured. Key material never reaches an error. */
+async function signerAccount(): Promise<LocalAccount | null> {
   const key = giwaSignerKey();
   if (!key) return null;
-  return (await import("viem/accounts")).privateKeyToAccount(key).address;
+  try {
+    return (await import("viem/accounts")).privateKeyToAccount(key);
+  } catch {
+    throw new Error("Q402_GIWA_PRIVATE_KEY is not a usable private key");
+  }
+}
+
+/** The signer's address, or null when no GIWA key is configured (no RPC). */
+export async function giwaSignerAddress(): Promise<string | null> {
+  return (await signerAccount())?.address ?? null;
 }
 
 export function launchConfigId(override?: string): bigint {
@@ -149,13 +158,22 @@ function readSide() {
 
 async function clients(withSigner: boolean) {
   const { viem, pc, chain, transport } = await readSide();
-  if (!withSigner) return { viem, pc, wc: null, account: null };
-  const { privateKeyToAccount } = await import("viem/accounts");
-  const key = giwaSignerKey();
-  if (!key) throw new Error("No GIWA signer key. Set Q402_GIWA_PRIVATE_KEY to a testnet-only key funded from a GIWA Sepolia faucet.");
-  const account = privateKeyToAccount(key);
-  const wc = viem.createWalletClient({ account, chain, transport }) as WalletClient;
-  return { viem, pc, wc, account: account.address };
+  if (!withSigner) return { viem, pc, wc: null, acct: null, account: null };
+  const acct = await signerAccount();
+  if (!acct) throw new Error("No GIWA signer key. Set Q402_GIWA_PRIVATE_KEY to a testnet-only key funded from a GIWA Sepolia faucet.");
+  const wc = viem.createWalletClient({ account: acct, chain, transport }) as WalletClient;
+  return { viem, pc, wc, acct, account: acct.address };
+}
+
+/**
+ * Writes for one signer run one at a time, so parallel tool calls never race on
+ * the nonce or on the same WETH balance.
+ */
+let writeQueue: Promise<unknown> = Promise.resolve();
+function exclusive<T>(f: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(f, f);
+  writeQueue = run.catch(() => undefined);
+  return run;
 }
 
 async function core() {
@@ -180,38 +198,71 @@ async function gasReserve(pc: PublicClient, txCount: number): Promise<bigint> {
 }
 
 /**
- * Simulates, broadcasts and waits for one transaction, appending it to `sent`
- * as soon as it is broadcast. A revert or a receipt timeout after broadcast is
- * raised as GiwaTxError so the caller can report exactly what went out.
+ * Once anything has been broadcast, every later failure is raised as
+ * GiwaTxError with the hashes sent so far, never as a plain "not sent" error.
  */
-async function send(pc: PublicClient, wc: WalletClient, from: Address, step: string, sent: SentTx[], tx: { to: Address; data: Hex; value?: bigint }): Promise<TransactionReceipt> {
-  await pc.call({ account: from, to: tx.to, data: tx.data, value: tx.value ?? 0n });
-  const hash = await wc.sendTransaction({ account: wc.account!, chain: wc.chain, to: tx.to, data: tx.data, value: tx.value ?? 0n });
-  const entry: SentTx = { step, hash, status: "unknown" };
-  sent.push(entry);
-  let receipt: TransactionReceipt;
+async function afterBroadcast<T>(sent: SentTx[], f: () => Promise<T>): Promise<T> {
   try {
-    receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000 });
+    return await f();
   } catch (e) {
-    throw new GiwaTxError(`${step} was broadcast but its receipt did not arrive (${errorText(e)}). Status unknown: check ${txUrl(hash)} before retrying.`, sent);
+    if (e instanceof GiwaTxError || sent.length === 0) throw e;
+    throw new GiwaTxError(errorText(e), sent);
   }
-  if (receipt.status !== "success") {
-    sent.pop();
-    throw new GiwaTxError(`${step} reverted on-chain (${txUrl(hash)}); nothing from this step was applied.`, sent);
-  }
-  entry.status = "confirmed";
-  return receipt;
+}
+
+/**
+ * Simulates, signs, records, broadcasts and waits for one transaction. The hash
+ * is recorded before broadcast (signed locally), so a lost RPC response can
+ * never hide a transaction that went out. A revert, a replacement or a receipt
+ * timeout is raised as GiwaTxError with everything sent so far.
+ */
+async function send(pc: PublicClient, wc: WalletClient, acct: LocalAccount, step: string, sent: SentTx[], tx: { to: Address; data: Hex; value?: bigint }): Promise<TransactionReceipt> {
+  return afterBroadcast(sent, async () => {
+    const viem = await import("viem");
+    await pc.call({ account: acct.address, to: tx.to, data: tx.data, value: tx.value ?? 0n });
+    const request = await wc.prepareTransactionRequest({ account: acct, chain: wc.chain, to: tx.to, data: tx.data, value: tx.value ?? 0n });
+    const signed = await acct.signTransaction(request as Parameters<LocalAccount["signTransaction"]>[0]);
+    const hash = viem.keccak256(signed);
+    const entry: SentTx = { step, hash, status: "unknown" };
+    sent.push(entry);
+    try {
+      await pc.sendRawTransaction({ serializedTransaction: signed });
+    } catch (e) {
+      // The node may have accepted it even though the response failed; only drop it when it is unknown to the node.
+      const seen = await pc.getTransaction({ hash }).catch(() => null);
+      if (!seen) {
+        sent.pop();
+        throw e;
+      }
+    }
+    let replaced = false;
+    let receipt: TransactionReceipt;
+    try {
+      receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000, onReplaced: () => { replaced = true; } });
+    } catch (e) {
+      throw new GiwaTxError(`${step} was broadcast but its receipt did not arrive (${errorText(e)}). Status unknown: check ${txUrl(hash)} before retrying.`, sent);
+    }
+    if (replaced || receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) {
+      throw new GiwaTxError(`${step} (${txUrl(hash)}) was replaced by another transaction from this wallet; check the wallet before retrying.`, sent);
+    }
+    if (receipt.status !== "success") {
+      sent.pop();
+      throw new GiwaTxError(`${step} reverted on-chain (${txUrl(hash)}); nothing from this step was applied.`, sent);
+    }
+    entry.status = "confirmed";
+    return receipt;
+  });
 }
 
 /** Approves exactly `amount` when the current allowance is short. */
-async function ensureAllowance(pc: PublicClient, wc: WalletClient, owner: Address, sent: SentTx[], req: { token: Address; spender: Address; amount: bigint; resetToZero?: boolean }): Promise<void> {
+async function ensureAllowance(pc: PublicClient, wc: WalletClient, acct: LocalAccount, sent: SentTx[], req: { token: Address; spender: Address; amount: bigint; resetToZero?: boolean }): Promise<void> {
   const viem = await import("viem");
-  const current = (await pc.readContract({ address: req.token, abi: erc20Abi, functionName: "allowance", args: [owner, req.spender] })) as bigint;
+  const current = (await pc.readContract({ address: req.token, abi: erc20Abi, functionName: "allowance", args: [acct.address, req.spender] })) as bigint;
   if (current >= req.amount) return;
   if (req.resetToZero && current > 0n) {
-    await send(pc, wc, owner, "approve-reset", sent, { to: req.token, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [req.spender, 0n] }) });
+    await send(pc, wc, acct, "approve-reset", sent, { to: req.token, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [req.spender, 0n] }) });
   }
-  await send(pc, wc, owner, "approve", sent, { to: req.token, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [req.spender, req.amount] }) });
+  await send(pc, wc, acct, "approve", sent, { to: req.token, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [req.spender, req.amount] }) });
 }
 
 /** Parses a decimal amount exactly; more fractional digits than `decimals` is an error, never a rounding. */
@@ -273,9 +324,13 @@ export interface LaunchResult {
  * The first buy is a separate transaction after the launch, so another wallet can
  * trade in between; its slippage bound is FIRST_BUY_SLIPPAGE_BPS from a fresh quote.
  */
-export async function launchToken(p: { name: string; symbol: string; metadataURI: string; configId: bigint; firstBuyWei: bigint | null }): Promise<LaunchResult> {
+export function launchToken(p: { name: string; symbol: string; metadataURI: string; configId: bigint; firstBuyWei: bigint | null }): Promise<LaunchResult> {
+  return exclusive(() => launchUnlocked(p));
+}
+
+async function launchUnlocked(p: { name: string; symbol: string; metadataURI: string; configId: bigint; firstBuyWei: bigint | null }): Promise<LaunchResult> {
   const m = await sdk();
-  const { viem, pc, wc, account } = await clients(true);
+  const { viem, pc, wc, acct, account } = await clients(true);
   const c = await core();
   coreVerified ??= m.verifyAmmoraV4CoreAtBlock(pc, c, await pc.getBlockNumber()).catch(e => {
     coreVerified = null;
@@ -297,7 +352,7 @@ export async function launchToken(p: { name: string; symbol: string; metadataURI
     cfg.raw.poolCreationFee,
   );
   const sent: SentTx[] = [];
-  const receipt = await send(pc, wc!, account!, "launch", sent, { to: c.launchFactory, data: built.data, value: built.value });
+  const receipt = await send(pc, wc!, acct!, "launch", sent, { to: c.launchFactory, data: built.data, value: built.value });
   let launch: Awaited<ReturnType<typeof m.parseAmmoraV4LaunchCreatedReceipt>>;
   try {
     launch = m.parseAmmoraV4LaunchCreatedReceipt(receipt, c.launchFactory);
@@ -310,7 +365,7 @@ export async function launchToken(p: { name: string; symbol: string; metadataURI
   let firstBuySent: SentTx[] = [];
   if (firstBuyWei > 0n) {
     try {
-      firstBuy = await tradeOnCurve({ token: launch.token, curve: launch.curve, side: "buy", amountRaw: firstBuyWei, slippageBps: FIRST_BUY_SLIPPAGE_BPS });
+      firstBuy = await tradeUnlocked({ token: launch.token, curve: launch.curve, side: "buy", amountRaw: firstBuyWei, slippageBps: FIRST_BUY_SLIPPAGE_BPS });
     } catch (e) {
       firstBuyError = errorText(e);
       if (e instanceof GiwaTxError) firstBuySent = e.sent;
@@ -474,12 +529,19 @@ export interface TradeResult {
  * Exact-input curve trade. Everything that can fail without moving funds runs
  * first (curve state, quote, plan, balances + gas reserve, the approved floor);
  * then a buy wraps only the missing WETH, approvals are exact, and the swap is
- * sent. `minAmountOutRaw` is the floor the user approved: if the fresh plan's
- * minimum is below it the trade stops before anything is sent.
+ * sent. `minAmountOutRaw` is the floor the user approved: the swap's on-chain
+ * minimum is never below it, and if the fresh quote itself is below it the
+ * trade stops before anything is sent.
  */
-export async function tradeOnCurve(p: { token: Address; curve?: Address; side: "buy" | "sell"; amountRaw: bigint; slippageBps: number; minAmountOutRaw?: bigint }): Promise<TradeResult> {
+export function tradeOnCurve(p: TradeParams): Promise<TradeResult> {
+  return exclusive(() => tradeUnlocked(p));
+}
+
+type TradeParams = { token: Address; curve?: Address; side: "buy" | "sell"; amountRaw: bigint; slippageBps: number; minAmountOutRaw?: bigint };
+
+async function tradeUnlocked(p: TradeParams): Promise<TradeResult> {
   if (p.amountRaw <= 0n) throw new Error("amount must be greater than zero");
-  const { viem, pc, wc, account } = await clients(true);
+  const { viem, pc, wc, acct, account } = await clients(true);
   const curve = p.curve ?? (await curveForToken(p.token));
   const baseForQuote = p.side === "sell";
   const head = await pc.getBlockNumber();
@@ -511,27 +573,38 @@ export async function tradeOnCurve(p: { token: Address; curve?: Address; side: "
     throw new Error(`not enough ETH on ${GIWA.name}: need about ${viem.formatEther(wrapNeeded + reserve)} ETH (${viem.formatEther(wrapNeeded)} to wrap + gas), have ${viem.formatEther(ethBal)}. Top up from a GIWA Sepolia faucet.`);
   }
 
-  const plan = await cc.planSwapExactInput({
+  const planWith = (slippageBps: number) => cc.planSwapExactInput({
     includedAmountIn: p.amountRaw,
     baseForQuote,
     allowPartialFill: fill.allowPartialFill,
-    slippageBps: p.slippageBps,
+    slippageBps,
     recipient: account!,
     deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
   });
-  if (p.minAmountOutRaw !== undefined && plan.quote.minimumAmountOut < p.minAmountOutRaw) {
-    throw new Error(
-      `the price moved since the preview: this ${p.side} would now accept as little as ${viem.formatUnits(plan.quote.minimumAmountOut, outDec)}, ` +
-        `below the approved minimum of ${viem.formatUnits(p.minAmountOutRaw, outDec)}. Nothing was sent; quote again.`,
-    );
+  let plan = await planWith(p.slippageBps);
+  const floor = p.minAmountOutRaw;
+  if (floor !== undefined && plan.quote.minimumAmountOut < floor) {
+    // The approved floor wins over the slippage setting: tighten slippage so the
+    // swap's on-chain minimum is at least the floor, or stop if the market is below it.
+    const out = plan.quote.amountOut;
+    const tighter = out > floor ? Number(((out - floor) * 10_000n) / out) : -1;
+    if (tighter >= 1) plan = await planWith(tighter);
+    if (tighter < 1 || plan.quote.minimumAmountOut < floor) {
+      throw new Error(
+        `the price moved since the preview: this ${p.side} now returns about ${viem.formatUnits(plan.quote.amountOut, outDec)}, ` +
+          `at or below the approved minimum of ${viem.formatUnits(floor, outDec)}. Nothing was sent; quote again.`,
+      );
+    }
   }
 
   const sent: SentTx[] = [];
-  if (wrapNeeded > 0n) {
-    await send(pc, wc!, account!, "wrap", sent, { to: WETH, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "deposit" }), value: wrapNeeded });
-  }
-  for (const req of plan.approvalRequirements) await ensureAllowance(pc, wc!, account!, sent, req);
-  const receipt = await send(pc, wc!, account!, "swap", sent, { to: plan.transaction.to, data: plan.transaction.data, value: plan.transaction.value });
+  const receipt = await afterBroadcast(sent, async () => {
+    if (wrapNeeded > 0n) {
+      await send(pc, wc!, acct!, "wrap", sent, { to: WETH, data: viem.encodeFunctionData({ abi: erc20Abi, functionName: "deposit" }), value: wrapNeeded });
+    }
+    for (const req of plan.approvalRequirements) await ensureAllowance(pc, wc!, acct!, sent, req);
+    return send(pc, wc!, acct!, "swap", sent, { to: plan.transaction.to, data: plan.transaction.data, value: plan.transaction.value });
+  });
   let swap: Awaited<ReturnType<typeof m.parseAmmoraV4SwapReceipt>>;
   try {
     swap = m.parseAmmoraV4SwapReceipt(receipt, curve, { trader: account!, recipient: account!, baseForQuote, requestedAmountIn: p.amountRaw, minimumAmountOut: plan.quote.minimumAmountOut });
