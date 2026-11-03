@@ -11,7 +11,7 @@
 
 import { test, describe, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, existsSync } from "node:fs";
+import { rmSync, existsSync, mkdirSync } from "node:fs";
 
 import {
   maxAmountGuard,
@@ -369,6 +369,33 @@ describe("Consent token freshness (AC-1 through AC-4)", () => {
     // Even after "waiting" (clock advanced past 2s), token must stay permanently consumed
     _setConsentClock(() => Date.now() + 5_000);
     const r2 = consentGate(INTENT, token, tmpStore);
+    assert.strictEqual(r2.ok, false);
+    if (!r2.ok) assert.strictEqual(r2.reason, "consumed");
+  });
+});
+
+describe("consent consumption is durable", () => {
+  const INTENT = { t: "durable", amount: "1.00" };
+  const store = `${process.env.TEMP ?? "/tmp"}/q402-consent-durable-${process.pid}.json`;
+  const blocker = `${store}.${process.pid}.tmp`;
+
+  afterEach(() => {
+    _setConsentTimingBypass(false);
+    for (const p of [blocker, store]) {
+      try { rmSync(p, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  });
+
+  test("a token whose consumption cannot be written is refused, and stays refused", () => {
+    _setConsentTimingBypass(true);
+    const token = issueConsentToken(INTENT, store);
+    assert.ok(existsSync(store));
+    // A directory where the atomic write puts its temp file makes every later store write fail.
+    mkdirSync(blocker);
+    const r1 = consentGate(INTENT, token, store);
+    assert.strictEqual(r1.ok, false);
+    if (!r1.ok) assert.strictEqual(r1.reason, "store_unwritable");
+    const r2 = consentGate(INTENT, token, store);
     assert.strictEqual(r2.ok, false);
     if (!r2.ok) assert.strictEqual(r2.reason, "consumed");
   });

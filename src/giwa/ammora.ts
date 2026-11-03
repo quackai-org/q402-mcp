@@ -136,7 +136,8 @@ export function errorText(e: unknown): string {
 export interface SentTx {
   step: string;
   hash: string;
-  status: "confirmed" | "unknown";
+  /** replaced: never mined, another tx took its nonce (listed next); reverted: mined and failed. */
+  status: "confirmed" | "unknown" | "replaced" | "reverted";
 }
 
 /** A write that failed after at least one transaction was broadcast. `sent` lists what went out. */
@@ -168,14 +169,17 @@ function readSide() {
     });
     const base = viem.http(env("Q402_GIWA_RPC_URL") ?? GIWA.rpcUrl, { timeout: 30_000, batch: { wait: 25 } });
     // The public RPC answers bursts with "over rate limit", which viem does not treat as retryable.
+    // Reads only: a send is never repeated here, and viem's own per-call options (sendRawTransaction
+    // passes retryCount: 0) are forwarded untouched, so one signed transaction goes out exactly once.
     const transport = ((opts: Parameters<typeof base>[0]) => {
       const t = base(opts);
-      const request = async (args: Parameters<typeof t.request>[0]): Promise<unknown> => {
+      const request = async (args: Parameters<typeof t.request>[0], options?: Parameters<typeof t.request>[1]): Promise<unknown> => {
+        const isWrite = /^eth_send/.test((args as { method?: string }).method ?? "");
         for (let attempt = 0; ; attempt++) {
           try {
-            return await t.request(args);
+            return await t.request(args, options);
           } catch (e) {
-            if (attempt >= RATE_LIMIT_RETRIES || !/rate limit|429|too many requests/i.test(errorText(e))) throw e;
+            if (isWrite || attempt >= RATE_LIMIT_RETRIES || !/rate limit|429|too many requests/i.test(errorText(e))) throw e;
             await new Promise(r => setTimeout(r, 1000 * 2 ** attempt));
           }
         }
@@ -297,6 +301,8 @@ async function send(pc: PublicClient, wc: WalletClient, acct: LocalAccount, step
       } catch (le) {
         if ((le as Error)?.name === "TransactionNotFoundError") lookup = "not-found";
       }
+      // "already known" means the node holds this exact transaction: it went out.
+      if (/already known|known transaction/i.test(errorText(e))) lookup = "found";
       if (lookup === "not-found" && isNodeRejection(e)) {
         sent.pop();
         throw e;
@@ -305,15 +311,30 @@ async function send(pc: PublicClient, wc: WalletClient, acct: LocalAccount, step
         throw new GiwaTxError(`${step} may have been broadcast (${errorText(e)}). Status unknown: check ${txUrl(hash)} before retrying.`, sent);
       }
     }
-    let replaced = false;
+    let replacement: { reason: string; hash: Hex } | null = null;
     let receipt: TransactionReceipt;
     try {
-      receipt = await pc.waitForTransactionReceipt({ hash, timeout: 120_000, onReplaced: () => { replaced = true; } });
+      receipt = await pc.waitForTransactionReceipt({
+        hash,
+        timeout: 120_000,
+        onReplaced: r => { replacement = { reason: r.reason, hash: r.transaction.hash }; },
+      });
     } catch (e) {
       throw new GiwaTxError(`${step} was broadcast but its receipt did not arrive (${errorText(e)}). Status unknown: check ${txUrl(hash)} before retrying.`, sent);
     }
-    if (replaced || receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) {
-      throw new GiwaTxError(`${step} (${txUrl(hash)}) was replaced by another transaction from this wallet; check the wallet before retrying.`, sent);
+    const rep = replacement as { reason: string; hash: Hex } | null;
+    if (rep || receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) {
+      // Another transaction from this wallet took the nonce. Always surface its hash; only a
+      // repriced copy of the same call that succeeded counts as this step completing.
+      const repHash = rep?.hash ?? receipt.transactionHash;
+      entry.status = "replaced";
+      sent.push({ step: `${step} (replacement, ${rep?.reason ?? "replaced"})`, hash: repHash, status: receipt.status === "success" ? "confirmed" : "reverted" });
+      if (rep?.reason !== "repriced" || receipt.status !== "success") {
+        throw new GiwaTxError(`${step} (${txUrl(hash)}) was replaced by ${txUrl(repHash)} (${rep?.reason ?? "replaced"}); check the wallet before retrying.`, sent);
+      }
+      if (receipt.blockNumber > knownHead) knownHead = receipt.blockNumber;
+      await waitForHead(pc, receipt.blockNumber);
+      return receipt;
     }
     if (receipt.status !== "success") {
       sent.pop();
@@ -581,7 +602,7 @@ export async function quoteToken(p: { token: Address; side: "buy" | "sell"; amou
     minAmountOut: viem.formatUnits((q.amountOut * BigInt(10_000 - slippageBps)) / 10_000n, outDecimals),
     slippageBps,
     fee: viem.formatUnits(q.fee, feeDec),
-    feeAsset: feeDec === 18 ? "WETH" : symbol,
+    feeAsset: feeInQuote || p.side === "sell" ? "WETH" : symbol,
     amountLeft: viem.formatUnits(q.amountLeft, inDecimals),
     feeBps: state.currentFeeBps,
     graduated: prog.migrated,
@@ -694,7 +715,7 @@ async function tradeUnlocked(p: TradeParams): Promise<TradeResult> {
     amountIn: viem.formatUnits(swap.consumedAmountIn, inDec),
     amountOut: viem.formatUnits(swap.amountOut, outDec),
     fee: viem.formatUnits(swap.fee, feeDec),
-    feeAsset: feeDec === 18 ? "WETH" : symbol,
+    feeAsset: feeInQuote || p.side === "sell" ? "WETH" : symbol,
     swapTx: receipt.transactionHash,
     sent,
   };

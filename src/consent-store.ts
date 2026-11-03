@@ -11,7 +11,7 @@
  *   - Count cap: evict oldest entries when MAX_STORE_ENTRIES is exceeded
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
@@ -55,14 +55,23 @@ export function readConsentStore(path = CONSENT_STORE_PATH): StoreMap {
   }
 }
 
-function writeConsentStore(map: StoreMap, path = CONSENT_STORE_PATH): void {
+/**
+ * Writes the store atomically (temp file + rename) and reports success, so a
+ * caller that depends on the write (consuming a token) can fail closed.
+ */
+function writeConsentStore(map: StoreMap, path = CONSENT_STORE_PATH): boolean {
+  const tmp = `${path}.${process.pid}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(map, null, 2), "utf-8");
+    writeFileSync(tmp, JSON.stringify(map, null, 2), "utf-8");
+    renameSync(tmp, path);
+    return true;
   } catch (e) {
+    try { rmSync(tmp, { force: true }); } catch { /* best effort */ }
     process.stderr.write(
       `[q402-mcp] consent store write failed: ${e instanceof Error ? e.message : String(e)}\n`,
     );
+    return false;
   }
 }
 
@@ -97,14 +106,15 @@ export function lookupConsentRecord(
   return readConsentStore(path)[token];
 }
 
+/** Records a consumption. Returns false when the record is gone or the write failed. */
 export function updateConsentRecord(
   token: string,
   updates: { consumedAt: string; tooFast?: boolean },
   path = CONSENT_STORE_PATH,
-): void {
+): boolean {
   const map = readConsentStore(path);
   const existing = map[token];
-  if (!existing) return;
+  if (!existing) return false;
   map[token] = { ...existing, ...updates };
-  writeConsentStore(map, path);
+  return writeConsentStore(map, path);
 }

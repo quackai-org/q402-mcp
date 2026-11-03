@@ -89,7 +89,8 @@ export type ConsentGateResult =
         | "consumed"
         | "too_fast"
         | "unknown"
-        | "intent_mismatch";
+        | "intent_mismatch"
+        | "store_unwritable";
     };
 
 /**
@@ -135,7 +136,7 @@ export function consentGate(
     };
   }
 
-  if (record.consumedAt) {
+  if (record.consumedAt || consumedInProcess.has(provided)) {
     return {
       ok: false,
       reason: "consumed",
@@ -158,6 +159,7 @@ export function consentGate(
   if (!_timingBypass && ageMs < CONSENT_MIN_AGE_MS) {
     // Mark consumed so this token cannot be replayed after waiting 2 s.
     const consumedAt = new Date(now).toISOString();
+    consumedInProcess.add(provided);
     updateConsentRecord(provided, { consumedAt, tooFast: true }, storePath);
     return {
       ok: false,
@@ -167,9 +169,21 @@ export function consentGate(
   }
 
   const consumedAt = new Date(now).toISOString();
-  updateConsentRecord(provided, { consumedAt }, storePath);
+  // One-time use must be durable: if the consumption cannot be written, refuse
+  // rather than approve a token that would still read as unused afterwards.
+  consumedInProcess.add(provided);
+  if (!updateConsentRecord(provided, { consumedAt }, storePath)) {
+    return {
+      ok: false,
+      reason: "store_unwritable",
+      newToken: issueConsentToken(intent, storePath),
+    };
+  }
   return { ok: true, issuedAt: record.issuedAt, consumedAt };
 }
+
+/** Tokens consumed (or burned as too fast) by this process, in case a store write is lost. */
+const consumedInProcess = new Set<string>();
 
 // ── Test-only overrides ────────────────────────────────────────────────────────
 
