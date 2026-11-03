@@ -37,6 +37,43 @@ const GAS_PER_TX = 2_500_000n;
 const L1_FEE_BUFFER_WEI = 20_000_000_000_000n; // 0.00002 ETH
 /** Backoff 1s, 2s, 4s, 8s, 16s on the public RPC's rate limit. */
 const RATE_LIMIT_RETRIES = 5;
+/** Replica lag on the public RPC: retry a read that depends on a just-confirmed block. */
+const LAG_RETRIES = 4;
+const LAG_RETRY_MS = 1_500;
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/** Retries a read that failed because the answering replica has not seen a recent block yet. */
+async function lagRetry<T>(f: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await f();
+    } catch (e) {
+      if (attempt >= LAG_RETRIES || !/returned no data|header not found|unknown block|block not found|not found/i.test(errorText(e))) throw e;
+      await sleep(LAG_RETRY_MS);
+    }
+  }
+}
+
+/**
+ * The newest block this process has seen. Replicas behind the public RPC can
+ * report an older head, so reads pin to at least this block (a replica that
+ * has not reached it fails the read and lagRetry tries again).
+ */
+let knownHead = 0n;
+async function freshHead(pc: PublicClient): Promise<bigint> {
+  const b = await pc.getBlockNumber();
+  if (b > knownHead) knownHead = b;
+  return knownHead;
+}
+
+/** Waits (up to ~15 s) until the RPC reports a head at or past `block`, so follow-up reads see that block. */
+async function waitForHead(pc: PublicClient, block: bigint): Promise<void> {
+  for (let i = 0; i < 30; i++) {
+    if ((await pc.getBlockNumber()) >= block) return;
+    await sleep(500);
+  }
+}
 
 const erc20Abi = [
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
@@ -145,7 +182,8 @@ function readSide() {
       };
       return { ...t, request };
     }) as unknown as typeof base;
-    const pc = viem.createPublicClient({ chain, transport }) as PublicClient;
+    // No block-number cache: a write is followed by reads that must see its block (GIWA blocks are 1 s).
+    const pc = viem.createPublicClient({ chain, transport, cacheTime: 0, pollingInterval: 1_000 }) as PublicClient;
     const id = await pc.getChainId();
     if (id !== GIWA.chainId) throw new Error(`GIWA RPC returned chain ${id}, expected ${GIWA.chainId}`);
     return { viem, pc, chain, transport };
@@ -231,7 +269,17 @@ function isNodeRejection(e: unknown): boolean {
 async function send(pc: PublicClient, wc: WalletClient, acct: LocalAccount, step: string, sent: SentTx[], tx: { to: Address; data: Hex; value?: bigint }): Promise<TransactionReceipt> {
   return afterBroadcast(sent, step, async () => {
     const viem = await import("viem");
-    await pc.call({ account: acct.address, to: tx.to, data: tx.data, value: tx.value ?? 0n });
+    // The public RPC is load-balanced; a replica a block behind can fail a simulation that depends
+    // on the previous step (e.g. an approval), so a failed simulation is retried before giving up.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await pc.call({ account: acct.address, to: tx.to, data: tx.data, value: tx.value ?? 0n });
+        break;
+      } catch (e) {
+        if (attempt >= LAG_RETRIES) throw e;
+        await sleep(LAG_RETRY_MS);
+      }
+    }
     const request = await wc.prepareTransactionRequest({ account: acct, chain: wc.chain, to: tx.to, data: tx.data, value: tx.value ?? 0n });
     const signed = await acct.signTransaction(request as Parameters<LocalAccount["signTransaction"]>[0]);
     const hash = viem.keccak256(signed);
@@ -272,6 +320,8 @@ async function send(pc: PublicClient, wc: WalletClient, acct: LocalAccount, step
       throw new GiwaTxError(`${step} reverted on-chain (${txUrl(hash)}); nothing from this step was applied.`, sent);
     }
     entry.status = "confirmed";
+    if (receipt.blockNumber > knownHead) knownHead = receipt.blockNumber;
+    await waitForHead(pc, receipt.blockNumber);
     return receipt;
   });
 }
@@ -312,7 +362,7 @@ export async function readLaunchConfig(configId: bigint): Promise<LaunchConfigIn
   const m = await sdk();
   const { viem, pc } = await clients(false);
   const c = await core();
-  const head = await pc.getBlockNumber();
+  const head = await freshHead(pc);
   const snap = await m.getAmmoraV4ConfigAtBlock(pc, c.configRegistry, configId, head);
   const enabled = (await pc.readContract({ address: c.configRegistry, abi: m.ammoraLaunchConfigRegistryV4Abi, functionName: "enabled", args: [configId] })) as boolean;
   const cfg = snap.config;
@@ -354,7 +404,7 @@ async function launchUnlocked(p: { name: string; symbol: string; metadataURI: st
   const m = await sdk();
   const { viem, pc, wc, acct, account } = await clients(true);
   const c = await core();
-  coreVerified ??= m.verifyAmmoraV4CoreAtBlock(pc, c, await pc.getBlockNumber()).catch(e => {
+  coreVerified ??= m.verifyAmmoraV4CoreAtBlock(pc, c, await freshHead(pc)).catch(e => {
     coreVerified = null;
     throw e;
   });
@@ -403,7 +453,12 @@ export async function curveForToken(token: Address): Promise<Address> {
   const m = await sdk();
   const { pc } = await clients(false);
   const c = await core();
-  const curve = (await pc.readContract({ address: c.launchFactory, abi: m.ammoraLaunchFactoryV4Abi, functionName: "curveForToken", args: [token] })) as Address;
+  let curve = "0x0000000000000000000000000000000000000000" as Address;
+  // A token launched a moment ago can read as unknown on a lagging replica, so a zero answer is re-checked.
+  for (let attempt = 0; attempt <= LAG_RETRIES && /^0x0{40}$/i.test(curve); attempt++) {
+    if (attempt > 0) await sleep(LAG_RETRY_MS);
+    curve = (await pc.readContract({ address: c.launchFactory, abi: m.ammoraLaunchFactoryV4Abi, functionName: "curveForToken", args: [token] })) as Address;
+  }
   if (/^0x0{40}$/i.test(curve)) throw new Error(`${token} was not launched through the Ammora GIWA factory`);
   tokenCurves.set(token.toLowerCase(), curve);
   return curve;
@@ -436,7 +491,7 @@ async function curveContext(pc: PublicClient, token: Address, curve: Address, he
   }
   let meta = tokenMeta.get(token.toLowerCase());
   const [state] = await Promise.all([
-    cc.getStateAtBlock(head),
+    lagRetry(() => cc!.getStateAtBlock(head)),
     meta ? null : Promise.all([
       pc.readContract({ address: token, abi: erc20Abi, functionName: "decimals" }).then(Number),
       pc.readContract({ address: token, abi: erc20Abi, functionName: "symbol" }) as Promise<string>,
@@ -463,7 +518,7 @@ function feeDecimals(feeInQuote: boolean, side: "buy" | "sell", baseDecimals: nu
 /** Quotes at one block; an SDK "no output" rejection becomes a plain message. */
 async function quoteAt(cc: { quoteExactInputAtBlock(a: bigint, b: boolean, h: bigint): Promise<{ amountIn: bigint; amountOut: bigint; amountLeft: bigint; nextSqrtPrice: bigint; fee: bigint; asOfBlock: bigint }> }, amountRaw: bigint, baseForQuote: boolean, head: bigint) {
   try {
-    return await cc.quoteExactInputAtBlock(amountRaw, baseForQuote, head);
+    return await lagRetry(() => cc.quoteExactInputAtBlock(amountRaw, baseForQuote, head));
   } catch (e) {
     if (/invalid exact-input quote/i.test(errorText(e))) throw new Error("this amount gets no output from the curve (too small, or the curve cannot fill it)");
     throw e;
@@ -500,7 +555,7 @@ export interface TokenQuote {
 export async function quoteToken(p: { token: Address; side: "buy" | "sell"; amount: string; slippageBps?: number; wallet?: Address }): Promise<TokenQuote> {
   const { viem, pc } = await clients(false);
   const curve = await curveForToken(p.token);
-  const head = await pc.getBlockNumber();
+  const head = await freshHead(pc);
   const { cc, decimals, symbol, state, prog, feeInQuote } = await curveContext(pc, p.token, curve, head);
   const inDecimals = p.side === "buy" ? 18 : decimals;
   const outDecimals = p.side === "buy" ? decimals : 18;
@@ -511,11 +566,12 @@ export async function quoteToken(p: { token: Address; side: "buy" | "sell"; amou
   const wallet = p.wallet ?? (await giwaSignerAddress());
   let walletBalances: TokenQuote["walletBalances"] = null;
   if (wallet) {
-    const [eth, weth, tok] = await Promise.all([
-      pc.getBalance({ address: wallet as Address }),
-      pc.readContract({ address: WETH, abi: erc20Abi, functionName: "balanceOf", args: [wallet as Address] }) as Promise<bigint>,
-      pc.readContract({ address: p.token, abi: erc20Abi, functionName: "balanceOf", args: [wallet as Address] }) as Promise<bigint>,
-    ]);
+    // Same block as the curve state, so balances and progress always describe one moment.
+    const [eth, weth, tok] = await lagRetry(() => Promise.all([
+      pc.getBalance({ address: wallet as Address, blockNumber: head }),
+      pc.readContract({ address: WETH, abi: erc20Abi, functionName: "balanceOf", args: [wallet as Address], blockNumber: head }) as Promise<bigint>,
+      pc.readContract({ address: p.token, abi: erc20Abi, functionName: "balanceOf", args: [wallet as Address], blockNumber: head }) as Promise<bigint>,
+    ]));
     walletBalances = { eth: viem.formatEther(eth), weth: viem.formatEther(weth), token: viem.formatUnits(tok, decimals) };
   }
   return {
@@ -566,7 +622,7 @@ async function tradeUnlocked(p: TradeParams): Promise<TradeResult> {
   const { viem, pc, wc, acct, account } = await clients(true);
   const curve = p.curve ?? (await curveForToken(p.token));
   const baseForQuote = p.side === "sell";
-  const head = await pc.getBlockNumber();
+  const head = await freshHead(pc);
   const { m, cc, decimals, symbol, prog, feeInQuote } = await curveContext(pc, p.token, curve, head);
   if (prog.ready) throw new Error(`${symbol}'s curve is full and waiting to graduate; trading resumes on its pool after migration`);
 
@@ -582,10 +638,10 @@ async function tradeUnlocked(p: TradeParams): Promise<TradeResult> {
   const outDec = baseForQuote ? 18 : decimals;
   const feeDec = feeDecimals(feeInQuote, p.side, decimals);
   const inToken = baseForQuote ? p.token : WETH;
-  const [ethBal, inBal] = await Promise.all([
-    pc.getBalance({ address: account! }),
-    pc.readContract({ address: inToken, abi: erc20Abi, functionName: "balanceOf", args: [account!] }) as Promise<bigint>,
-  ]);
+  const [ethBal, inBal] = await lagRetry(() => Promise.all([
+    pc.getBalance({ address: account!, blockNumber: head }),
+    pc.readContract({ address: inToken, abi: erc20Abi, functionName: "balanceOf", args: [account!], blockNumber: head }) as Promise<bigint>,
+  ]));
   if (baseForQuote && inBal < p.amountRaw) {
     throw new Error(`not enough ${symbol}: have ${viem.formatUnits(inBal, decimals)}, need ${viem.formatUnits(p.amountRaw, decimals)}`);
   }
@@ -603,7 +659,7 @@ async function tradeUnlocked(p: TradeParams): Promise<TradeResult> {
     recipient: account!,
     deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
   });
-  let plan = await planWith(p.slippageBps);
+  let plan = await lagRetry(() => planWith(p.slippageBps));
   const floor = p.minAmountOutRaw;
   if (floor !== undefined && plan.quote.minimumAmountOut < floor) {
     // The approved floor wins over the slippage setting: tighten slippage so the
