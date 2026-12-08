@@ -30,6 +30,13 @@ The workflow will:
 - Publish to npm using GitHub OIDC (no manual token required)
 - Create and push the `v<version>` git tag
 
+When it succeeds, **Publish to MCP Registry** (`registry.yml`) starts on its
+own: it waits for the version to be visible on npm, then publishes
+`server.json` as `io.github.quackai-org/q402-mcp` with GitHub OIDC. The
+interactive `mcp-publisher login github` flow can't publish under the org
+namespace (403), so use this workflow; it can also be run by hand from
+**Actions → Publish to MCP Registry → Run workflow**.
+
 ---
 
 ## Emergency fallback (break-glass only)
