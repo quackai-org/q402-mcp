@@ -19,6 +19,7 @@ const testFiles = [
   path.join(__dirname, "..", "dist-test", "tools", "doctor.test.js"),
   path.join(__dirname, "..", "dist-test", "tools", "yield-cancel.test.js"),
   path.join(__dirname, "..", "dist-test", "tools", "token-tools.test.js"),
+  path.join(__dirname, "..", "dist-test", "tools", "receipt-pq.test.js"),
 ];
 
 for (const file of testFiles) {

@@ -14,6 +14,7 @@ export default defineConfig({
     "src/tools/yield-cancel.test.ts",
     "src/tools/doctor.test.ts",
     "src/tools/token-tools.test.ts",
+    "src/tools/receipt-pq.test.ts",
   ],
   format: ["esm"],
   platform: "node",
@@ -22,5 +23,5 @@ export default defineConfig({
   splitting: false,
   sourcemap: false,
   clean: true,
-  external: ["@modelcontextprotocol/sdk", "ethers", "zod", "viem", "@ammora-protocol/sdk"],
+  external: ["@modelcontextprotocol/sdk", "ethers", "zod", "viem", "@ammora-protocol/sdk", "@noble/post-quantum"],
 });
