@@ -107,7 +107,7 @@ export async function runTokenTrade(input: Input) {
       why +
       `Will ${input.side} on ${GIWA.name} from ${signer}:${q.amountIn} ${inAsset} -> about ${q.amountOut} ${outAsset}, ` +
         `at least ${q.minAmountOut} ${outAsset} (fee ${q.fee} ${q.feeAsset}, max slippage ${input.slippageBps / 100}%). ` +
-        `Curve ${q.graduationProgressBps / 100}% of the way to graduation. Balances: ${JSON.stringify(q.walletBalances)}. Testnet only.\n\n` +
+        `Curve ${q.graduationProgressBps / 100}% of the way to graduation. Balances: ${JSON.stringify(q.walletBalances)}. Testnet only.\n\n` + // chain-copy-allow: GIWA Sepolia is a testnet by definition; Ammora token tools have no mainnet path
         `Confirm with the user, then re-call with sandbox:false, confirm:true, minAmountOut="${q.minAmountOut}" AND consentToken="${consent.ok ? "" : consent.newToken}".`,
     );
   } catch (e) {

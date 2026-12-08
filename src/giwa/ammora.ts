@@ -1,7 +1,7 @@
 /**
  * GIWA Sepolia token launches + bonding-curve trades through the Ammora SDK.
  *
- * Testnet only (chain 91342). The agent creates a token from an enabled Ammora
+ * Testnet only (chain 91342). The agent creates a token from an enabled Ammora // chain-copy-allow: GIWA Sepolia is a testnet by definition
  * launch Config, then buys or sells it on that launch's V4 curve with WETH.
  * Every write is signed locally by the dedicated GIWA key and sent as an
  * ordinary GIWA transaction; gas is GIWA Sepolia faucet ETH (no real value).

@@ -107,7 +107,7 @@ export async function runTokenLaunch(input: Input) {
           (input.firstBuyEth
             ? `, then buy ${input.firstBuyEth} ETH of it in a second transaction (max slippage ${FIRST_BUY_SLIPPAGE_BPS / 100}% from a fresh quote; another wallet can trade in between).`
             : ".") +
-          ` Testnet only, gas is faucet ETH.\n\nConfig: ${JSON.stringify(config)}\n\n` +
+          ` Testnet only, gas is faucet ETH.\n\nConfig: ${JSON.stringify(config)}\n\n` + // chain-copy-allow: GIWA Sepolia is a testnet by definition; Ammora token tools have no mainnet path
           `Confirm with the user, then re-call with sandbox:false, confirm:true AND consentToken="${consent.ok ? "" : consent.newToken}".`,
       );
     } catch (e) {
