@@ -69,6 +69,11 @@ export const ReceiptShape = z.object({
   pqSignature:    z.string().optional(),
   pqAlg:          z.string().optional(),
   pqKeyId:        z.string().optional(),
+  // Hook check context — present only when a hook check ran (config non-null).
+  // Absent on wallets with no hooks and on receipts minted before this feature.
+  ruleCheckVersion: z.string().optional(),
+  ruleCheckedAt:    z.string().optional(),
+  ruleCheckResult:  z.enum(["allow", "require_approval", "split"]).optional(),
 });
 
 export type Receipt = z.infer<typeof ReceiptShape>;
@@ -81,6 +86,7 @@ type SignedFields = Pick<Receipt,
   | "receiptId" | "createdAt" | "txHash" | "chain"
   | "payer" | "recipient" | "token" | "tokenAmount"
   | "tokenAmountRaw" | "method" | "sandbox"
+  | "ruleCheckVersion" | "ruleCheckedAt" | "ruleCheckResult"
 >;
 
 function canonicalize(fields: SignedFields): string {
@@ -106,7 +112,7 @@ function digest(canonical: string): string {
 const RELAYER_SIGNER = "0xfc77ff29178b7286a8ba703d7a70895ca74ff466";
 
 function signedFields(r: Receipt): SignedFields {
-  return {
+  const fields: SignedFields = {
     receiptId:      r.receiptId,
     createdAt:      r.createdAt,
     txHash:         r.txHash,
@@ -119,6 +125,10 @@ function signedFields(r: Receipt): SignedFields {
     method:         r.method,
     sandbox:        r.sandbox,
   };
+  if (r.ruleCheckVersion) fields.ruleCheckVersion = r.ruleCheckVersion;
+  if (r.ruleCheckedAt)    fields.ruleCheckedAt    = r.ruleCheckedAt;
+  if (r.ruleCheckResult)  fields.ruleCheckResult  = r.ruleCheckResult;
+  return fields;
 }
 
 function verifyReceiptSignature(r: Receipt): boolean {

@@ -254,6 +254,78 @@ verifiable by anyone with the canonical fields and the relayer's signature.
 This is the `afterSettle` side of the lifecycle and requires no
 configuration.
 
+### Rule check context in receipts
+
+When a payment passes through a hook check (i.e. the wallet has an active hook
+configuration), the relay writes three additional fields into the signed receipt
+payload:
+
+| Field | Type | Contents |
+|---|---|---|
+| `ruleCheckVersion` | `string` | `0x`-prefixed lowercase keccak256 hex of the canonical hook config that was checked (see below) |
+| `ruleCheckedAt` | `string` | ISO-8601 UTC timestamp of when the check ran |
+| `ruleCheckResult` | `"allow" \| "require_approval" \| "split"` | The authoritative hook verdict for this payment |
+
+These fields are **absent** on receipts from wallets with no hook configuration
+and on all receipts minted before this feature shipped. Their absence does **not**
+invalidate a receipt — the signature still verifies identically to pre-feature
+receipts. When present, they are part of the signed canonical payload (see
+`app/lib/receipt-shared.ts`, `canonicalize()` line 88 — `Object.keys(fields).sort()`
+→ `JSON.stringify`), so any tampering with these values breaks the ECDSA signature
+check automatically.
+
+#### Re-computing `ruleCheckVersion`
+
+`ruleCheckVersion` is the keccak256 hash of the wallet's hook config serialized
+in canonical form (recursively sorted object keys, no whitespace). To verify it
+independently:
+
+**Steps:**
+1. Obtain the `WalletHookConfig` JSON that was active when the payment settled.
+2. Canonicalize it: recursively sort all object keys alphabetically, no whitespace.
+   This mirrors `canonicalHookConfig()` in `app/lib/hooks/canonical.ts:43`.
+3. Encode the resulting string as UTF-8 bytes.
+4. Compute keccak256 of those bytes and prepend `0x`.
+
+**Runnable ethers snippet:**
+
+```ts
+import { keccak256, toUtf8Bytes } from "ethers";
+
+// Step 1: the hook config object (fetch from GET /api/wallet/{walletId}/hooks)
+const config = {
+  spendCap: {
+    enabled: true,
+    allowedRecipients: ["0xABC..."],
+    allowedWindowsUtc: [{ startHour: 9, endHour: 17 }],
+  },
+};
+
+// Step 2: canonical form — recursively sort object keys, arrays keep their order
+function sortValue(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortValue);
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(v as Record<string, unknown>).sort()) {
+      out[key] = sortValue((v as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return v;
+}
+const canonical = JSON.stringify(sortValue(config)); // no whitespace
+
+// Steps 3–4: UTF-8 → keccak256 → 0x-prefixed hex
+const ruleCheckVersion = keccak256(toUtf8Bytes(canonical));
+// must equal receipt.ruleCheckVersion
+```
+
+The server uses the same function (`canonicalHookConfig` from
+`app/lib/hooks/canonical.ts:43`) for both config-update intent binding and
+receipt hashing. The `ruleCheckVersion` in a receipt therefore matches the hash
+of the config in effect at the moment of the check — if the config changed
+between the payment and your verification, the hash will differ.
+
 ---
 
 ## Behaviour summary
