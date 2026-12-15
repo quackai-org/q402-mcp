@@ -270,7 +270,7 @@ These fields are **absent** on receipts from wallets with no hook configuration
 and on all receipts minted before this feature shipped. Their absence does **not**
 invalidate a receipt — the signature still verifies identically to pre-feature
 receipts. When present, they are part of the signed canonical payload (see
-`app/lib/receipt-shared.ts`, `canonicalize()` line 88 — `Object.keys(fields).sort()`
+`app/lib/receipt-shared.ts`, `canonicalize()` line 96, `Object.keys(fields).sort()` line 98
 → `JSON.stringify`), so any tampering with these values breaks the ECDSA signature
 check automatically.
 
