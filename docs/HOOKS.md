@@ -256,6 +256,10 @@ configuration.
 
 ### Rule check context in receipts
 
+> **Availability:** Rule-check context fields are not yet enabled on the hosted
+> production service. Receipts issued today do not carry them. This note will be
+> removed once they are live.
+
 When a payment passes through a hook check (i.e. the wallet has an active hook
 configuration), the relay writes three additional fields into the signed receipt
 payload:
