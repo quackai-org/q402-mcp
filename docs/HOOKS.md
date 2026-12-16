@@ -248,10 +248,12 @@ unsettled portion. Every leg is screened by ComplianceGate.
 
 ## Trust Receipts
 
-Every Q402 settlement — hooked or not — produces an ECDSA-signed Trust
-Receipt (off-chain, gasless) keyed by the settlement tx hash. The receipt is
-verifiable by anyone with the canonical fields and the relayer's signature.
-This is the `afterSettle` side of the lifecycle and requires no
+Every Q402 settlement — hooked or not — produces a signed Trust Receipt
+(off-chain, gasless) keyed by the settlement tx hash. Each receipt carries an
+ECDSA signature over the canonical fields; since 2026-12-08, receipts also
+carry an ML-DSA-65 (NIST FIPS 204) co-signature for quantum resistance. The
+receipt is verifiable by anyone with the canonical fields and the relayer's
+public key. This is the `afterSettle` side of the lifecycle and requires no
 configuration.
 
 ### Rule check context in receipts
@@ -264,7 +266,7 @@ payload:
 |---|---|---|
 | `ruleCheckVersion` | `string` | `0x`-prefixed lowercase keccak256 hex of the canonical hook config that was checked (see below) |
 | `ruleCheckedAt` | `string` | ISO-8601 UTC timestamp of when the check ran |
-| `ruleCheckResult` | `"allow" \| "require_approval" \| "split"` | The authoritative hook verdict for this payment |
+| `ruleCheckResult` | `"allow" \| "split"` | The hook verdict for this settled payment; a `require_approval` outcome returns 202 without settling and therefore does not produce a receipt |
 
 These fields are **absent** on receipts from wallets with no hook configuration
 and on all receipts minted before this feature shipped. Their absence does **not**
@@ -281,9 +283,17 @@ in canonical form (recursively sorted object keys, no whitespace). To verify it
 independently:
 
 **Steps:**
-1. Obtain the `WalletHookConfig` JSON that was active when the payment settled.
-2. Canonicalize it: recursively sort all object keys alphabetically, no whitespace.
-   This mirrors `canonicalHookConfig()` in `app/lib/hooks/canonical.ts:43`.
+1. Fetch the wallet's active hook config from
+   `GET /api/wallet/agentic/hooks?walletId=<lowercased agent wallet address>`
+   (source: `app/api/wallet/agentic/hooks/route.ts:69–123`).
+   Authenticate with the wallet's live API key in the `x-api-key` header;
+   owner-signature auth also works. There is no unauthenticated access.
+   A wallet with no stored rules returns `{}` — if the endpoint returns `{}`,
+   the wallet had no hook config and its receipts do not carry rule-check fields
+   (do not hash `{}`).
+2. Canonicalize the config: recursively sort all object keys alphabetically,
+   no whitespace. This mirrors `canonicalHookConfig()` in
+   `app/lib/hooks/canonical.ts:43`.
 3. Encode the resulting string as UTF-8 bytes.
 4. Compute keccak256 of those bytes and prepend `0x`.
 
@@ -292,12 +302,13 @@ independently:
 ```ts
 import { keccak256, toUtf8Bytes } from "ethers";
 
-// Step 1: the hook config object (fetch from GET /api/wallet/{walletId}/hooks)
+// Step 1: fetch from GET /api/wallet/agentic/hooks?walletId=<lowercased wallet address>
+// (x-api-key header required; owner-signature auth also accepted; no unauthenticated access)
+// A wallet with no stored rules returns {} — only hash a non-empty config.
 const config = {
   spendCap: {
     enabled: true,
-    allowedRecipients: ["0xABC..."],
-    allowedWindowsUtc: [{ startHour: 9, endHour: 17 }],
+    perCallApprovalUsd: 1,
   },
 };
 
@@ -318,6 +329,8 @@ const canonical = JSON.stringify(sortValue(config)); // no whitespace
 // Steps 3–4: UTF-8 → keccak256 → 0x-prefixed hex
 const ruleCheckVersion = keccak256(toUtf8Bytes(canonical));
 // must equal receipt.ruleCheckVersion
+// for the config above, the expected value is:
+// 0xf066ef2b0f64483b34ef7a219b2ccd68fd3000ce85454c8f39853dcffec879ca
 ```
 
 The server uses the same function (`canonicalHookConfig` from
