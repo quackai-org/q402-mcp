@@ -288,9 +288,11 @@ independently:
    (source: `app/api/wallet/agentic/hooks/route.ts:69–123`).
    Authenticate with the wallet's live API key in the `x-api-key` header;
    owner-signature auth also works. There is no unauthenticated access.
-   A wallet with no stored rules returns `{}` — if the endpoint returns `{}`,
-   the wallet had no hook config and its receipts do not carry rule-check fields
-   (do not hash `{}`).
+   The endpoint returns `{ "walletId": "...", "config": { ... } }`.
+   **The value to hash is `config`, not the whole response.**
+   If `config` is `{}`, the wallet usually has no stored rules and its receipts
+   do not carry rule-check fields; to determine whether a given receipt had
+   rules at the time, check whether `ruleCheckVersion` is present on that receipt.
 2. Canonicalize the config: recursively sort all object keys alphabetically,
    no whitespace. This mirrors `canonicalHookConfig()` in
    `app/lib/hooks/canonical.ts:43`.
@@ -304,7 +306,7 @@ import { keccak256, toUtf8Bytes } from "ethers";
 
 // Step 1: fetch from GET /api/wallet/agentic/hooks?walletId=<lowercased wallet address>
 // (x-api-key header required; owner-signature auth also accepted; no unauthenticated access)
-// A wallet with no stored rules returns {} — only hash a non-empty config.
+// Response: { walletId: "...", config: { ... } } — hash response.config, not the whole response.
 const config = {
   spendCap: {
     enabled: true,
