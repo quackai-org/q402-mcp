@@ -74,7 +74,7 @@ describe("M-5: scoped call", () => {
   });
 });
 
-describe("M-6 (audit H1): no scope = no tool call", () => {
+describe("M-6: no scope = no tool call", () => {
   test("an allowlisted tool called outside runWithScope is refused, never run on the host config", async () => {
     const rem = await connect(true);
     const r = await rem.client.callTool({ name: "q402_quote", arguments: { chain: "bnb", token: "USDT", amount: "1" } });
@@ -84,7 +84,7 @@ describe("M-6 (audit H1): no scope = no tool call", () => {
   });
 });
 
-describe("M-7 (audit C1): tools that move funds without the consent gate are local-only", () => {
+describe("M-7: tools that move funds without the consent gate are local-only", () => {
   const UNGATED = [
     "q402_escrow_create", "q402_escrow_lock", "q402_escrow_release", "q402_escrow_dispute",
     "q402_recurring_create", "q402_recurring_resume", "q402_redstone_trigger_create",

@@ -57,6 +57,7 @@ import {
 } from "../client.js";
 import type { AvailableWallet, WalletModeRequest } from "./pay.js";
 import { consentGateAsync } from "../consent.js";
+import { outcomeUnknown } from "./pay.js";
 import { isRemoteScope } from "../scope.js";
 
 const RECIPIENT_LIMIT_TRIAL = 5;
@@ -161,6 +162,8 @@ export const BatchPayInputSchema = z.object({
 export type BatchPayInput = z.infer<typeof BatchPayInputSchema>;
 
 export interface BatchPaySummary {
+  /** Set when Q402 didn't answer in time: some or all rows may have been paid. */
+  outcomeUnknown?: string;
   mode: "sandbox" | "live" | "none";
   /**
    * `ambiguous` is returned WITHOUT executing when a 6+ recipient BNB batch
@@ -615,6 +618,7 @@ export async function runBatchPay(input: BatchPayInput): Promise<BatchPaySummary
         ],
         senderWallet,
         error: e instanceof Error ? e.message : String(e),
+        outcomeUnknown: outcomeUnknown(10),
       };
     }
 

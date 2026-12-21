@@ -154,7 +154,7 @@ describe("R-8: no local files in a remote scope", () => {
   });
 });
 
-describe("R-9 (audit M3): malformed records fail closed", () => {
+describe("R-9: malformed records fail closed", () => {
   test("an unparseable issuedAt never passes", async () => {
     const be = memoryBackend();
     const first = await inScope(be, () => consentGateAsync(INTENT, undefined));
@@ -167,7 +167,7 @@ describe("R-9 (audit M3): malformed records fail closed", () => {
   });
 });
 
-describe("R-10 (audit L1): token format checked before the backend", () => {
+describe("R-10: token format checked before the backend", () => {
   test("odd tokens are unknown and never reach get()", async () => {
     const be = memoryBackend();
     let gets = 0;
@@ -181,7 +181,7 @@ describe("R-10 (audit L1): token format checked before the backend", () => {
   });
 });
 
-describe("R-11 (audit L1): a record only validates for the user it was issued to", () => {
+describe("R-11: a record only validates for the user it was issued to", () => {
   test("same backend, different user = unknown", async () => {
     const be = memoryBackend();
     const first = await runWithScope({ Q402_MULTICHAIN_API_KEY: KEY }, () => consentGateAsync(INTENT, undefined), { consent: be });

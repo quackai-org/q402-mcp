@@ -168,7 +168,7 @@ function _persistCacheFile(): void {
 
 export function getVerdictFromCache(address: string): PrecheckVerdict | null {
   // Remote: the process-wide cache would leak which addresses other users
-  // paid (and could be poisoned across users) - always re-check (audit M2).
+  // paid (and could be poisoned across users) - always re-check.
   if (isRemoteScope()) return null;
   _loadCacheFile();
   const key = address.toLowerCase();

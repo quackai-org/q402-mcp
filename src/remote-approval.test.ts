@@ -1,5 +1,5 @@
 /**
- * Remote human approval + audit round 2 regressions.
+ * Remote human approval.
  *
  * A-1  requireApproval: a preview can't be confirmed until the host marks it
  *      approved; the token survives, then works exactly once.
@@ -13,7 +13,7 @@
  * A-9  Plain-text previews (bridge, OFT, yield, stake) still carry the link.
  * A-10 A call without confirm:true never spends an approved token.
  * A-11 Remote tool descriptions say how the remote server differs.
- * A-12 Audit round 3: approval on by default, no cut-down intents, tokens for
+ * A-12 Approval on by default, no cut-down intents, tokens for
  *      another intent never echoed, walletId/split shapes, bridge cap, and
  *      parallel calls keep their own approval links.
  */
@@ -178,7 +178,7 @@ describe("A-9 approval link on plain-text previews", () => {
     const real = globalThis.fetch;
     globalThis.fetch = (async (u: unknown) => { sends.push(String(u)); return new Response("{}", { status: 400, headers: { "content-type": "application/json" } }); }) as typeof fetch;
     try {
-      const res = await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "1000000", sandbox: false, confirm: true }),
+      const res = await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "1000000", sandbox: false, confirm: true, maxFeeRaw: "2000000000000000" }),
         { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: approvalBackend() } });
       const body = await res.json() as { result: { content: Array<{ text: string }> } };
       const first = JSON.parse(body.result.content[0]!.text);
@@ -229,7 +229,7 @@ describe("A-11 remote descriptions", () => {
   });
 });
 
-describe("A-12 audit round 3", () => {
+describe("A-12 approval defaults and shapes", () => {
   test("approval is on when the host doesn't set requireApproval (no URL = fail closed)", async () => {
     const be: RemoteConsentBackend = {
       async put() { return undefined; },
@@ -282,7 +282,7 @@ describe("A-12 audit round 3", () => {
 
   test("bridge over the per-call cap is refused remotely before any approval", async () => {
     const be = approvalBackend();
-    const res = await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "25000000000", sandbox: false, confirm: true }),
+    const res = await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "25000000000", sandbox: false, confirm: true, maxFeeRaw: "2000000000000000" }),
       { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: be } });
     const body = await res.json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
     assert.equal(body.result.isError, true);
@@ -292,7 +292,7 @@ describe("A-12 audit round 3", () => {
 
   test("bridge intent carries the readable amount", async () => {
     const be = approvalBackend();
-    await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "1500000", sandbox: false, confirm: true }),
+    await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "1500000", sandbox: false, confirm: true, maxFeeRaw: "2000000000000000" }),
       { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: be } });
     const rec = [...be.records.values()][0]!;
     assert.equal(JSON.parse(rec.intent!).usdc, "1.5");
@@ -327,7 +327,7 @@ describe("A-12 audit round 3", () => {
   });
 });
 
-describe("A-13 audit round 4", () => {
+describe("A-13 pending tokens and agent ids", () => {
   test("re-sending a pending token without confirm keeps the approval link; an expired one is not echoed", async () => {
     const be = approvalBackend();
     const run = <T>(fn: () => Promise<T>) => runWithScope({ Q402_API_KEY: KEY }, fn, { consent: be });
@@ -368,7 +368,7 @@ describe("A-14 token lifetime text matches the approval window", () => {
     assert.doesNotMatch(tools, /~120/);
     assert.match(tools, /expires in 10 minutes/);
     const payArgs = { chain: "bnb", token: "USDT", amount: "1", to: "0x" + "a".repeat(40), confirm: true };
-    const bridgeArgs = { src: "eth", dst: "avax", amount: "1000000", sandbox: false, confirm: true };
+    const bridgeArgs = { src: "eth", dst: "avax", amount: "1000000", sandbox: false, confirm: true, maxFeeRaw: "2000000000000000" };
     for (const [name, args] of [["q402_pay", payArgs], ["q402_bridge_send", bridgeArgs]] as const) {
       const res = await handleRemoteMcpRequest(rpc(name, args), { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: approvalBackend() } });
       const text = JSON.stringify(await res.json());
@@ -380,5 +380,99 @@ describe("A-14 token lifetime text matches the approval window", () => {
     const tools = await list(false, false);
     assert.match(tools, /~120 seconds/);
     assert.doesNotMatch(tools, /10 minutes/);
+  });
+});
+
+describe("A-15 what the user approves is what runs", () => {
+  const WALLET = "0x" + "ab".repeat(20), OTHER = "0x" + "cd".repeat(20), TO = "0x" + "e1".repeat(20);
+  const base = { Q402_MULTICHAIN_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" };
+  const call = async (be: RemoteConsentBackend, name: string, args: Record<string, unknown>, values: Record<string, string> = base) =>
+    (await (await handleRemoteMcpRequest(rpc(name, args), { values, backends: { consent: be } })).json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+  const pay = { chain: "bnb", token: "USDT", amount: "1", to: TO, confirm: true };
+
+  test("the default wallet is named in the approval and used for the payment", async () => {
+    const be = approvalBackend();
+    const sent: Array<Record<string, unknown>> = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: unknown, init?: RequestInit) => {
+      if (String(u).endsWith("/wallet/agentic/send")) sent.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ txHash: "0x" + "12".repeat(32) }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      const withWallet = { ...base, Q402_AGENT_WALLET_ADDRESS: WALLET };
+      await call(be, "q402_pay", pay, withWallet);
+      const [token, rec] = [...be.records.entries()][0]!;
+      assert.equal(JSON.parse(rec.intent!).wid, WALLET);
+      be.records.set(token, { ...rec, approvedAt: new Date(now + 1000).toISOString() });
+      now += 5_000;
+      // the account's default changed meanwhile: that is a new approval, not this one
+      await call(be, "q402_pay", { ...pay, consentToken: token }, { ...base, Q402_AGENT_WALLET_ADDRESS: OTHER });
+      assert.equal(sent.length, 0);
+      await call(be, "q402_pay", { ...pay, consentToken: token }, withWallet);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.walletId, WALLET);
+    } finally { globalThis.fetch = real; }
+  });
+
+  test("a wallet the caller names wins over the default", async () => {
+    const be = approvalBackend();
+    await call(be, "q402_batch_pay", { chain: "bnb", token: "USDT", recipients: [{ to: TO, amount: "1" }], walletId: OTHER, confirm: true }, { ...base, Q402_AGENT_WALLET_ADDRESS: WALLET });
+    assert.equal(JSON.parse([...be.records.values()][0]!.intent!).wid, OTHER);
+  });
+
+  test("bridges need a fee limit before an approval is created", async () => {
+    for (const [name, args] of [["q402_bridge_send", { src: "eth", dst: "avax" }], ["q402_oft_send", { src: "eth", dst: "arbitrum" }]] as const) {
+      const be = approvalBackend();
+      const no = await call(be, name, { ...args, amount: "1000000", sandbox: false, confirm: true });
+      assert.equal(no.result.isError, true, name);
+      assert.match(no.result.content[0]!.text, /maxFeeRaw/);
+      assert.equal(be.records.size, 0);
+      await call(be, name, { ...args, amount: "1000000", sandbox: false, confirm: true, maxFeeRaw: "5000000000000000" });
+      assert.equal(JSON.parse([...be.records.values()][0]!.intent!).maxFeeRaw, "5000000000000000");
+    }
+  });
+
+  test("no answer from Q402 is reported as unknown, not failed", async () => {
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: unknown) => {
+      if (/agentic\/(send|batch)$/.test(String(u))) throw new DOMException("timed out", "TimeoutError");
+      return new Response("{}", { status: 400, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      for (const [name, args] of [["q402_pay", pay], ["q402_batch_pay", { chain: "eth", token: "USDC", recipients: [{ to: TO, amount: "1" }], confirm: true }]] as const) {
+        const be = approvalBackend();
+        await call(be, name, args);
+        const [token, rec] = [...be.records.entries()][0]!;
+        be.records.set(token, { ...rec, approvedAt: new Date(now + 1000).toISOString() });
+        now += 5_000;
+        const r = JSON.parse((await call(be, name, { ...args, consentToken: token })).result.content[0]!.text);
+        assert.match(r.outcomeUnknown ?? "", /may or may not have been paid/, name);
+      }
+    } finally { globalThis.fetch = real; }
+  });
+
+  test("a payment request without a clear answer is unconfirmed, not failed", async () => {
+    const id = "req_" + "a".repeat(24);
+    const open = { request: { id, recipient: TO, chain: "bnb", token: "USDT", amount: "1", status: "open", expiresAt: "2099-01-01T00:00:00Z", sandbox: false } };
+    const answers: Array<() => Response> = [
+      () => { throw new DOMException("timed out", "TimeoutError"); },
+      () => new Response(JSON.stringify({ code: "PAYMENT_UNCONFIRMED", error: "may still have gone through" }), { status: 504 }),
+      () => new Response("<html>", { status: 504 }),
+      () => new Response(JSON.stringify({ error: "Request is paid" }), { status: 409 }),
+    ];
+    const real = globalThis.fetch;
+    try {
+      const got: string[] = [];
+      for (const answer of answers) {
+        globalThis.fetch = (async (u: unknown) => (String(u).endsWith("/pay") ? answer() : new Response(JSON.stringify(open), { status: 200 }))) as typeof fetch;
+        const be = approvalBackend();
+        await call(be, "q402_request_pay", { requestId: id, confirm: true });
+        const [token, rec] = [...be.records.entries()][0]!;
+        be.records.set(token, { ...rec, approvedAt: new Date(now + 1000).toISOString() });
+        now += 5_000;
+        got.push(JSON.parse((await call(be, "q402_request_pay", { requestId: id, confirm: true, consentToken: token })).result.content[0]!.text).status);
+      }
+      assert.deepEqual(got, ["unconfirmed", "unconfirmed", "unconfirmed", "failed"]);
+    } finally { globalThis.fetch = real; }
   });
 });

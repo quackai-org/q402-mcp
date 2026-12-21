@@ -76,6 +76,17 @@ export async function runOftSend(input: z.infer<typeof OftSendInputSchema>) {
       isError: true,
     };
   }
+  // Remote: the fee is quoted again when the bridge runs, so the user approves
+  // the most it can cost, not only the amount.
+  if (isRemoteScope() && !input.maxFeeRaw) {
+    return {
+      content: [{
+        type: "text" as const,
+        text: "Set maxFeeRaw first: the highest fee the user agrees to, shown on the approval page. Call q402_oft_quote for the current fee, then pass its raw value plus 10% as maxFeeRaw (raw 18-decimal units of the source chain's gas token) and call this again.",
+      }],
+      isError: true,
+    };
+  }
   const consentIntent = {
     t: "oft",
     src: input.src,
