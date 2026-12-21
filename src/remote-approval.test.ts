@@ -432,21 +432,36 @@ describe("A-15 what the user approves is what runs", () => {
     }
   });
 
-  test("no answer from Q402 is reported as unknown, not failed", async () => {
+  test("no clear answer from Q402 is reported as unknown, not failed", async () => {
     const real = globalThis.fetch;
-    globalThis.fetch = (async (u: unknown) => {
-      if (/agentic\/(send|batch)$/.test(String(u))) throw new DOMException("timed out", "TimeoutError");
-      return new Response("{}", { status: 400, headers: { "content-type": "application/json" } });
-    }) as typeof fetch;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const lost = () => { throw new DOMException("timed out", "TimeoutError"); };
+    const cutOff = () => new Response("<html>504</html>", { status: 504 });
+    const batch = { chain: "eth", token: "USDC", recipients: [{ to: TO, amount: "1" }], confirm: true };
+    const cases = [
+      ["q402_pay", pay, lost], ["q402_pay", pay, cutOff],
+      ["q402_pay", pay, () => json(502, { error: "relay_outcome_uncertain", sendId: "s" })],
+      ["q402_pay", pay, () => json(500, { status: "relay_unreachable_uncertain", sendId: "s" })],
+      ["q402_pay", pay, () => json(502, { split: true, status: "relay_unreachable_uncertain", legs: [{ recipient: TO, amount: "1", error: "?" }] })],
+      ["q402_batch_pay", batch, lost], ["q402_batch_pay", batch, cutOff],
+      ["q402_pay", pay, () => json(400, { error: "nope" })], ["q402_batch_pay", batch, () => json(400, { error: "nope" })],
+    ] as const;
+    let answer: () => Response = lost;
+    globalThis.fetch = (async (u: unknown) => (/agentic\/(send|batch)$/.test(String(u)) ? answer() : json(400, {}))) as typeof fetch;
     try {
-      for (const [name, args] of [["q402_pay", pay], ["q402_batch_pay", { chain: "eth", token: "USDC", recipients: [{ to: TO, amount: "1" }], confirm: true }]] as const) {
+      for (const [i, [name, args, how]] of cases.entries()) {
+        answer = how;
         const be = approvalBackend();
         await call(be, name, args);
         const [token, rec] = [...be.records.entries()][0]!;
         be.records.set(token, { ...rec, approvedAt: new Date(now + 1000).toISOString() });
         now += 5_000;
         const r = JSON.parse((await call(be, name, { ...args, consentToken: token })).result.content[0]!.text);
-        assert.match(r.outcomeUnknown ?? "", /may or may not have been paid/, name);
+        const unknown = i < 7;
+        if (name === "q402_pay") assert.equal(r.result.unconfirmed, unknown ? true : undefined, `case ${i}`);
+        else assert.equal(r.status, unknown ? "settlement_uncertain" : "aborted", `case ${i}`);
+        if (unknown && how !== cutOff) assert.match(r.outcomeUnknown ?? "", /may or may not have been paid/, `case ${i}`);
+        if (!unknown) assert.equal(r.outcomeUnknown, undefined);
       }
     } finally { globalThis.fetch = real; }
   });

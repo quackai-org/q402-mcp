@@ -68,6 +68,11 @@ export interface PayResult {
   pending?: boolean;
   retryAfterSec?: number;
   /**
+   * `true` when the outcome isn't known: the payment may have gone through.
+   * Neither paid nor failed; check on-chain before preparing it again.
+   */
+  unconfirmed?: boolean;
+  /**
    * Mode C MultiPayeeSplit only - `true` when the server fanned the
    * payment out to N legs instead of a single recipient. When set, the
    * funds went to the addresses in `legs` (NOT the top-level `to`), and
