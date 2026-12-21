@@ -14,7 +14,7 @@
 
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 
 export const RequestPayInputSchema = z.object({
   requestId: z
@@ -121,7 +121,7 @@ export async function runRequestPay(input: RequestPayInput): Promise<RequestPayR
     // (resolved at settle time); pinning a specific wallet re-triggers consent.
     wid: (input.walletId ?? "").toLowerCase(),
   };
-  const consent = consentGate(consentIntent, input.consentToken);
+  const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {
     const fromNote = input.walletId
       ? ` from wallet ${input.walletId}`

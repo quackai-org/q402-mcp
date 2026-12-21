@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 import { errorText, FIRST_BUY_SLIPPAGE_BPS, GIWA, GiwaTxError, giwaSignerAddress, launchConfigId, launchToken, readLaunchConfig, tokenUrl, txUrl } from "../giwa/ammora.js";
 
 const ETH_AMOUNT_RE = /^(?=.*[1-9])\d{1,6}(\.\d{1,18})?$/;
@@ -90,14 +90,14 @@ export async function runTokenLaunch(input: Input) {
   if (!signer) return text("No GIWA signer key configured. Set Q402_GIWA_PRIVATE_KEY in ~/.q402/mcp.env (a testnet-only key funded from a GIWA Sepolia faucet).");
   const intent = { t: "giwa_launch", from: signer.toLowerCase(), name: input.name, symbol: input.symbol, meta: metadataFor(input), cfg: configId.toString(), buy: input.firstBuyEth ?? null };
   // A token is only spent on an actual confirm; any other call previews and issues a fresh one.
-  const gate = input.confirm === true && input.consentToken ? consentGate(intent, input.consentToken) : null;
+  const gate = input.confirm === true && input.consentToken ? await consentGateAsync(intent, input.consentToken) : null;
   if (!gate?.ok) {
     const why = gate && !gate.ok ? `The consent token was not accepted (${gate.reason}), so nothing was sent. Fresh preview:\n\n` : "";
     try {
       const cfg = await readLaunchConfig(configId);
       if (!cfg.enabled) return text(`Ammora launch Config ${cfg.configId} is disabled. Pass another configId.`);
       if (cfg.quoteToken.toLowerCase() !== "0x4200000000000000000000000000000000000006") return text(`Ammora launch Config ${cfg.configId} is not a WETH Config. Pass another configId.`);
-      const consent = consentGate(intent, undefined);
+      const consent = await consentGateAsync(intent, undefined);
       const { raw: _raw, ...config } = cfg;
       return text(
         why +

@@ -24,13 +24,13 @@ import { z } from "zod";
 import { CONFIG, isValidPrivateKey, envValue } from "../config.js";
 import { CHAIN_CONFIG } from "../chains.js";
 import {
-  consentGate,
   maxAmountGuard,
   getSessionSpendUsd,
   resetSessionSpendUsd,
   addSessionSpend,
   getSessionCapUsd,
 } from "../guards.js";
+import { consentGateAsync } from "../consent.js";
 import {
   saveX402AuditRecord,
   type X402AuditRecord,
@@ -557,7 +557,7 @@ export async function runX402Fetch(input: X402FetchInput): Promise<X402FetchResu
     asset: req.asset.toLowerCase(),
     network: req.network,
   };
-  const consent = consentGate(consentIntent, input.consentToken);
+  const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {
     const blockedReason =
       consent.reason === "too_fast"   ? "consent_too_fast" :

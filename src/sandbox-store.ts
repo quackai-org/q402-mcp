@@ -16,6 +16,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync } from "no
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
+import { isRemoteScope } from "./scope.js";
 export const SANDBOX_STORE_PATH = join(homedir(), ".q402", "sandbox-receipts.json");
 
 /** 512 KB hard cap — same defensive posture as config.ts MAX_ENV_FILE_BYTES. */
@@ -40,6 +41,7 @@ type StoreMap = Record<string, SandboxReceiptRecord>;
 
 /** Read the store, returning an empty map on any error (missing, corrupt, oversized). */
 export function readStore(path = SANDBOX_STORE_PATH): StoreMap {
+  if (isRemoteScope()) return {}; // remote MCP: no local files (per-user isolation)
   try {
     if (!existsSync(path)) return {};
     const size = statSync(path).size;
@@ -73,6 +75,7 @@ export function getSandboxReceipt(
   receiptId: string,
   path = SANDBOX_STORE_PATH,
 ): SandboxReceiptRecord | null {
+  if (isRemoteScope()) return null; // remote MCP: no local files (per-user isolation)
   const map = readStore(path);
   return map[receiptId] ?? null;
 }
@@ -82,6 +85,7 @@ export function saveSandboxReceipt(
   record: SandboxReceiptRecord,
   path = SANDBOX_STORE_PATH,
 ): void {
+  if (isRemoteScope()) return; // remote MCP: no local files (per-user isolation)
   const map = readStore(path);
   map[record.receiptId] = record;
 

@@ -44,6 +44,7 @@ import {
   CONSENT_TTL_MS,
   CONSENT_MIN_AGE_MS,
 } from "./consent-store.js";
+import { isRemoteScope, scopeBackends } from "./scope.js";
 
 /** Recursively key-sorted JSON so field/object order never changes the hash. */
 export function canonicalIntent(intent: unknown): string {
@@ -204,4 +205,61 @@ export function _setConsentTimingBypass(bypass: boolean): void {
  */
 export function _setConsentClock(fn: (() => number) | null): void {
   _nowFn = fn ?? (() => Date.now());
+}
+
+/** Remote tokens live longer in storage than their validity window so a late
+ *  confirm is reported as "expired" rather than "unknown". */
+const REMOTE_RECORD_TTL_SEC = Math.ceil(CONSENT_TTL_MS / 1000) + 180;
+const REMOTE_CLAIM_TTL_SEC = REMOTE_RECORD_TTL_SEC + 600;
+
+async function issueRemoteToken(intentHash: string): Promise<string> {
+  const be = scopeBackends()?.consent;
+  if (!be) throw new Error("remote consent backend missing");
+  const token = "ct_" + randomBytes(16).toString("hex");
+  await be.put(token, { intentHash, issuedAt: new Date(_nowFn()).toISOString() }, REMOTE_RECORD_TTL_SEC);
+  return token;
+}
+
+/**
+ * consentGate for every tool. stdio (no request scope) = the original
+ * file-backed consentGate, unchanged. Remote scope = the same rules, but the
+ * record lives in the server's shared per-user store and "use once" is an
+ * atomic claim, so a token can't be spent twice - not even by two requests
+ * arriving at the same moment on different instances. Fails closed: if the
+ * backend is missing or errors, nothing executes.
+ */
+export async function consentGateAsync(
+  intent: unknown,
+  provided: string | undefined,
+): Promise<ConsentGateResult> {
+  if (!isRemoteScope()) return consentGate(intent, provided);
+
+  const be = scopeBackends()?.consent;
+  if (!be) return { ok: false, reason: "store_unwritable", newToken: "" };
+  const intentHash = sha256(toUtf8Bytes(canonicalIntent(intent)));
+  const fresh = async (reason: Exclude<ConsentGateResult, { ok: true }>["reason"]) => {
+    try {
+      return { ok: false as const, reason, newToken: await issueRemoteToken(intentHash) };
+    } catch {
+      return { ok: false as const, reason: "store_unwritable" as const, newToken: "" };
+    }
+  };
+  try {
+    if (provided === undefined) return await fresh("needs_confirmation");
+    const record = await be.get(provided);
+    if (!record) return await fresh("unknown");
+    if (record.intentHash !== intentHash) return await fresh("intent_mismatch");
+    const now = _nowFn();
+    const ageMs = now - new Date(record.issuedAt).getTime();
+    if (ageMs > CONSENT_TTL_MS) return await fresh("expired");
+    if (!_timingBypass && ageMs < CONSENT_MIN_AGE_MS) {
+      await be.claim(provided, REMOTE_CLAIM_TTL_SEC); // burn it: can't be replayed later
+      return await fresh("too_fast");
+    }
+    const won = await be.claim(provided, REMOTE_CLAIM_TTL_SEC);
+    if (!won) return await fresh("consumed");
+    return { ok: true, issuedAt: record.issuedAt, consumedAt: new Date(now).toISOString() };
+  } catch {
+    return { ok: false, reason: "store_unwritable", newToken: "" };
+  }
 }

@@ -28,7 +28,8 @@ import {
   type KeyScope,
 } from "../config.js";
 import { Q402NodeClient, sandboxPay, type PayResult } from "../client.js";
-import { consentGate, maxAmountGuard, recipientGuard } from "../guards.js";
+import { maxAmountGuard, recipientGuard } from "../guards.js";
+import { consentGateAsync } from "../consent.js";
 import { runPrecheck, makeX402TrustCheckFn, shouldRunPrecheck, type PrecheckResult } from "./precheck.js";
 
 /** Which wallet the agent should spend from. */
@@ -445,7 +446,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
       ? { ragent: input.hookParams.recipientAgentId }
       : {}),
   };
-  const consent = consentGate(consentIntent, input.consentToken);
+  const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {
     const splitNote = input.hookParams?.splits
       ? ` - split ${input.hookParams.splits.length} ways; funds go to the split recipients, not ${input.to}`

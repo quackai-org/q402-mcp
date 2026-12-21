@@ -19,7 +19,7 @@
 import { hexlify, randomBytes } from "ethers";
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 
 export const YieldDepositInputSchema = z.object({
   chain: z
@@ -252,7 +252,7 @@ export async function runYieldDeposit(input: z.infer<typeof YieldDepositInputSch
     protocol: input.protocol ?? null,
     walletId: walletId ?? null,
   };
-  const consent = consentGate(consentIntent, input.consentToken);
+  const consent = await consentGateAsync(consentIntent, input.consentToken);
   const previewToken = consent.ok ? "" : consent.newToken;
   if (input.confirm !== true || !consent.ok) {
     const walletDesc = walletId ? `wallet ${walletId}` : "your default Agent Wallet";

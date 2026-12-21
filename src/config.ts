@@ -18,7 +18,7 @@
  * relay credit is consumed.
  */
 
-import { AsyncLocalStorage }                  from "node:async_hooks";
+import { scopeStore, isRemoteScope, type ScopeBackends } from "./scope.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir }                            from "node:os";
 import { join }                               from "node:path";
@@ -419,29 +419,35 @@ export function loadConfig(): Config {
   return configFromEnv(ENV);
 }
 
-/**
- * Per-request scope for the remote (HTTP) MCP endpoint. Inside a scope,
- * CONFIG and envValue() resolve ONLY from the scope's values - never from
- * process.env - so server secrets and other users' keys can't leak into a
- * tool call. Outside any scope (stdio), behaviour is unchanged.
- */
 export interface RequestScope {
   config: Config;
   env: Readonly<Record<string, string | undefined>>;
+  backends: ScopeBackends;
 }
-const scopeStore = new AsyncLocalStorage<RequestScope>();
 
 export function currentScope(): RequestScope | undefined {
-  return scopeStore.getStore();
+  return scopeStore.getStore() as RequestScope | undefined;
 }
 
-export function isRemoteScope(): boolean {
-  return scopeStore.getStore() !== undefined;
-}
+export { isRemoteScope };
 
-export function runWithScope<T>(values: Record<string, string | undefined>, fn: () => T): T {
+/**
+ * Run `fn` as one remote user's tool call. Inside, CONFIG / resolveApiKey /
+ * envValue() see ONLY `values` (never process.env), the config is frozen,
+ * local file stores are switched off, and consent uses `backends.consent`.
+ */
+export function runWithScope<T>(
+  values: Record<string, string | undefined>,
+  fn: () => T,
+  backends: ScopeBackends = {},
+): T {
   const env: Readonly<Record<string, string | undefined>> = Object.freeze({ ...values });
-  return scopeStore.run({ config: Object.freeze(configFromEnv(env, { remote: true })), env }, fn);
+  const scope: RequestScope = {
+    config: Object.freeze(configFromEnv(env, { remote: true })),
+    env,
+    backends: Object.freeze({ ...backends }),
+  };
+  return scopeStore.run(scope, fn);
 }
 
 /** Env lookup that respects the request scope (remote) and otherwise keeps

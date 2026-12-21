@@ -7,7 +7,7 @@
  */
 
 import { z } from "zod";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 import { errorText, GIWA, GiwaTxError, giwaSignerAddress, parseAmount, quoteToken, tokenUrl, tradeDecimals, tradeOnCurve, txUrl } from "../giwa/ammora.js";
 
 const AMOUNT_RE = /^(?=.*[1-9])\d{1,24}(\.\d{1,18})?$/;
@@ -73,7 +73,7 @@ export async function runTokenTrade(input: Input) {
   let why = "";
   if (input.confirm === true && input.consentToken) {
     const minOut = input.minAmountOut;
-    const consent = minOut ? consentGate(intentFor(input, signer, minOut), input.consentToken) : null;
+    const consent = minOut ? await consentGateAsync(intentFor(input, signer, minOut), input.consentToken) : null;
     if (!consent?.ok) why = `The consent token was not accepted (${consent && !consent.ok ? consent.reason : "minAmountOut missing"}), so nothing was sent. Fresh preview:\n\n`;
     if (consent?.ok && minOut) {
       try {
@@ -100,7 +100,7 @@ export async function runTokenTrade(input: Input) {
   // Preview: quote now, bind the floor it implies, hand back a token.
   try {
     const q = await quoteToken({ token, side: input.side, amount: input.amount, slippageBps: input.slippageBps, wallet: signer as `0x${string}` });
-    const consent = consentGate(intentFor(input, signer, q.minAmountOut), undefined);
+    const consent = await consentGateAsync(intentFor(input, signer, q.minAmountOut), undefined);
     const inAsset = input.side === "buy" ? "ETH" : q.symbol;
     const outAsset = input.side === "buy" ? q.symbol : "WETH";
     return text(

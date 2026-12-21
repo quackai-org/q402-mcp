@@ -37,7 +37,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 import { CONFIG } from "../config.js";
 import type {
   TravalaAdapter,
@@ -363,7 +363,7 @@ export class LiveAdapter implements TravalaAdapter {
       hotelId: params.hotelId,
       next_action: paymentRequired.next_action,
     };
-    const consent = consentGate(paymentIntent, params.paymentConsentToken);
+    const consent = await consentGateAsync(paymentIntent, params.paymentConsentToken);
     if (!consent.ok) {
       throw new TravalaPaymentRequiredError(paymentRequired, {
         preview:
