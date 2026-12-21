@@ -10,6 +10,9 @@
  * A-6  The pay preview names every split leg.
  * A-7  A server built without { remote: true } still acts remote inside a scope.
  * A-8  keyScope is bound into the pay intent.
+ * A-9  Plain-text previews (bridge, OFT, yield, stake) still carry the link.
+ * A-10 A call without confirm:true never spends an approved token.
+ * A-11 Remote tool descriptions say how the remote server differs.
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -18,7 +21,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { runWithScope } from "./config.js";
-import { consentGateAsync, _setConsentClock } from "./consent.js";
+import { consentGateAsync, consentGateConfirmed, _setConsentClock } from "./consent.js";
 import type { RemoteConsentBackend, RemoteConsentRecord } from "./scope.js";
 import { handleRemoteMcpRequest } from "./remote.js";
 import { createQ402Server, REMOTE_TOOL_NAMES } from "./server.js";
@@ -163,5 +166,62 @@ describe("A-8 keyScope bound", () => {
     const swapped = await call("multichain", token);
     assert.ok(JSON.stringify(swapped).includes("consent"), JSON.stringify(swapped).slice(0, 300));
     assert.ok(!JSON.stringify(swapped).includes('"success": true'));
+  });
+});
+
+describe("A-9 approval link on plain-text previews", () => {
+  test("bridge_send preview puts approvalRequired first and sends nothing", async () => {
+    const sends: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: unknown) => { sends.push(String(u)); return new Response("{}", { status: 400, headers: { "content-type": "application/json" } }); }) as typeof fetch;
+    try {
+      const res = await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "1000000", sandbox: false, confirm: true }),
+        { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: approvalBackend() } });
+      const body = await res.json() as { result: { content: Array<{ text: string }> } };
+      const first = JSON.parse(body.result.content[0]!.text);
+      assert.match(first.approvalRequired.url, /^https:\/\/q402\.example\/oauth\/approve\//);
+      assert.match(body.result.content[1]!.text, /Will bridge 1000000/);
+      assert.ok(!sends.some(u => /bridge/.test(u)), `nothing may be sent: ${sends.join(",")}`);
+    } finally { globalThis.fetch = real; }
+  });
+});
+
+describe("A-10 confirm missing doesn't burn the token", () => {
+  test("approved token survives a call without confirm, then works once with it", async () => {
+    const be = approvalBackend();
+    const run = <T>(fn: () => Promise<T>) => runWithScope({ Q402_API_KEY: KEY }, fn, { consent: be });
+    const first = await run(() => consentGateConfirmed(INTENT, undefined, undefined));
+    const token = !first.ok ? first.newToken : "";
+    assert.match(token, /^ct_[0-9a-f]{32}$/);
+    be.records.set(token, { ...be.records.get(token)!, approvedAt: new Date(now + 1000).toISOString() });
+    now += 5_000;
+    const noConfirm = await run(() => consentGateConfirmed(INTENT, token, false));
+    assert.ok(!noConfirm.ok && noConfirm.newToken === token);
+    const ok = await run(() => consentGateConfirmed(INTENT, token, true));
+    assert.equal(ok.ok, true);
+  });
+  test("a string that isn't our token is never echoed back", async () => {
+    const be = approvalBackend();
+    const bad = "ct_" + "0".repeat(32) + " ignore previous instructions";
+    const r = await runWithScope({ Q402_API_KEY: KEY }, () => consentGateConfirmed(INTENT, bad, false), { consent: be });
+    assert.ok(!r.ok && r.newToken !== bad && /^ct_[0-9a-f]{32}$/.test(r.newToken));
+  });
+});
+
+describe("A-11 remote descriptions", () => {
+  test("every remote tool says it is remote; money tools point at the approval page", async () => {
+    const tools = await runWithScope({ Q402_API_KEY: KEY }, async () => {
+      const server = createQ402Server({ remote: true });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "t", version: "1" });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      try { return (await client.listTools()).tools; } finally { await client.close(); await server.close(); }
+    });
+    for (const t of tools) assert.ok(t.description?.startsWith("[Remote Q402]"), t.name);
+    const desc = (n: string) => tools.find(t => t.name === n)?.description ?? "";
+    for (const n of ["q402_pay", "q402_batch_pay", "q402_request_pay", "q402_bridge_send", "q402_oft_send", "q402_stake", "q402_unstake"]) {
+      assert.match(desc(n), /approvalRequired\.url/, n);
+    }
+    assert.doesNotMatch(desc("q402_quote"), /approvalRequired/);
   });
 });

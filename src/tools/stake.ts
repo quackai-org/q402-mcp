@@ -18,7 +18,7 @@
 
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
-import { consentGateAsync } from "../consent.js";
+import { consentGateConfirmed } from "../consent.js";
 import { fetchStakePositions, type StakePositionRecord } from "./stake-positions.js";
 
 /** Lock tiers (display only - the staking contract validates + reverts on an unknown tier). */
@@ -198,7 +198,7 @@ export async function runStake(input: z.infer<typeof StakeInputSchema>) {
   // can't silently grow between preview and confirm. For a fixed amount the amount
   // itself is the binding.
   const consentIntent = { t: "q-stake", amount: isMax ? "max" : input.amount, stakeType, walletId: walletId ?? null, ...(isMax && cap ? { cap } : {}) };
-  const consent = await consentGateAsync(consentIntent, input.consentToken);
+  const consent = await consentGateConfirmed(consentIntent, input.consentToken, input.confirm);
   const previewToken = consent.ok ? "" : consent.newToken;
   if (input.confirm !== true || !consent.ok) {
     const walletDesc = walletId ? `wallet ${walletId}` : "your default Agent Wallet";
@@ -278,7 +278,7 @@ export async function runUnstake(input: z.infer<typeof UnstakeInputSchema>) {
   const consentIntent = all
     ? { t: "q-unstake-all", walletId: walletId ?? null, iths: targetIths }
     : { t: "q-unstake", walletId: walletId ?? null, ith };
-  const consent = await consentGateAsync(consentIntent, input.consentToken);
+  const consent = await consentGateConfirmed(consentIntent, input.consentToken, input.confirm);
   const previewToken = consent.ok ? "" : consent.newToken;
   if (input.confirm !== true || !consent.ok) {
     const what = all

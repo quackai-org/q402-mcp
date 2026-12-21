@@ -200,6 +200,29 @@ export function consentGate(
   return { ok: true, issuedAt: record.issuedAt, consumedAt };
 }
 
+/** Our own token shapes: 8-byte (stdio) and 16-byte (remote) nonces. */
+const TOKEN_SHAPE = /^ct_(?:[0-9a-f]{16}|[0-9a-f]{32})$/;
+
+/**
+ * For tools whose `confirm` flag is optional. The token is only checked, and
+ * spent, once confirm === true. Called without confirm, a token from an
+ * earlier preview is handed back untouched, so the agent can re-call with
+ * confirm:true instead of the user having to approve the same action again
+ * (audit round 2, L4). Anything that isn't our own token shape is never echoed:
+ * it gets a fresh preview instead.
+ */
+export async function consentGateConfirmed(
+  intent: unknown,
+  provided: string | undefined,
+  confirm: boolean | undefined,
+): Promise<ConsentGateResult> {
+  if (confirm === true) return consentGateAsync(intent, provided);
+  if (typeof provided === "string" && TOKEN_SHAPE.test(provided)) {
+    return { ok: false, reason: "needs_confirmation", newToken: provided };
+  }
+  return consentGateAsync(intent, undefined);
+}
+
 /** Tokens consumed (or burned as too fast) by this process, in case a store write is lost. */
 const consumedInProcess = new Set<string>();
 
