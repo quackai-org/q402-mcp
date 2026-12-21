@@ -23,6 +23,8 @@ export interface RemoteRequestOptions {
   values: Record<string, string | undefined>;
   /** Per-user shared storage. `consent` is required for fund-moving tools. */
   backends: ScopeBackends;
+  /** Host-chosen Q402 API base (default https://q402.quackai.ai/api). */
+  relayBaseUrl?: string;
 }
 
 /**
@@ -47,5 +49,6 @@ export async function handleRemoteMcpRequest(request: Request, opts: RemoteReque
       }
     },
     opts.backends,
+    { relayBaseUrl: opts.relayBaseUrl },
   );
 }
