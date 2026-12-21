@@ -10,6 +10,7 @@ const testFiles = [
   path.join(__dirname, "..", "dist-test", "config.test.js"),
   path.join(__dirname, "..", "dist-test", "config-scope.test.js"),
   path.join(__dirname, "..", "dist-test", "consent-remote.test.js"),
+  path.join(__dirname, "..", "dist-test", "remote-server.test.js"),
   path.join(__dirname, "..", "dist-test", "travala", "travala.test.js"),
   path.join(__dirname, "..", "dist-test", "travala", "live-adapter.test.js"),
   path.join(__dirname, "..", "dist-test", "sandbox-receipt.test.js"),
