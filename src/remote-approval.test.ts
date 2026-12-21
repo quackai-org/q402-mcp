@@ -326,3 +326,28 @@ describe("A-12 audit round 3", () => {
     assert.equal(u2, urlFor("0x" + "d".repeat(40)));
   });
 });
+
+describe("A-13 audit round 4", () => {
+  test("re-sending a pending token without confirm keeps the approval link; an expired one is not echoed", async () => {
+    const be = approvalBackend();
+    const run = <T>(fn: () => Promise<T>) => runWithScope({ Q402_API_KEY: KEY }, fn, { consent: be });
+    const first = await run(() => consentGateConfirmed(INTENT, undefined, undefined));
+    const token = !first.ok ? first.newToken : "";
+    const again = await run(() => consentGateConfirmed(INTENT, token, undefined));
+    assert.ok(!again.ok && again.newToken === token && again.approvalUrl === be.records.get(token)!.approvalUrl);
+    now += 11 * 60 * 1000;
+    const late = await run(() => consentGateConfirmed(INTENT, token, undefined));
+    assert.ok(!late.ok && late.newToken !== token);
+  });
+
+  test("agent ids with a chain prefix the server accepts still pass", async () => {
+    const be = approvalBackend();
+    for (const ragent of ["12345", "bsc:12345", "BSC:12345", "eip155:56:12345"]) {
+      const res = await handleRemoteMcpRequest(rpc("q402_pay", {
+        chain: "bnb", token: "USDT", amount: "1", to: "0x" + "a".repeat(40), confirm: true, hookParams: { recipientAgentId: ragent },
+      }), { values: { Q402_API_KEY: KEY }, backends: { consent: be } });
+      const body = await res.json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+      assert.ok(!body.result.isError, `${ragent}: ${body.result.content[0]!.text.slice(0, 200)}`);
+    }
+  });
+});

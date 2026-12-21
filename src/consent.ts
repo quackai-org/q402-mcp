@@ -202,19 +202,29 @@ export function consentGate(
 
 /**
  * Read-only check that a token was issued to this user for exactly this
- * intent and is still unspent. Never claims or changes the record.
+ * intent and hasn't expired (stdio: nor been spent). Never claims or changes
+ * the record. Returns the approval link while it still needs approving.
  */
-async function tokenMatchesIntent(intent: unknown, token: string): Promise<boolean> {
+async function usableToken(intent: unknown, token: string): Promise<{ approvalUrl?: string } | null> {
   const intentHash = sha256(toUtf8Bytes(canonicalIntent(intent)));
   try {
     if (!isRemoteScope()) {
       const rec = lookupConsentRecord(token);
-      return !!rec && rec.intentHash === intentHash && !rec.consumedAt && !consumedInProcess.has(token);
+      if (!rec || rec.intentHash !== intentHash || rec.consumedAt || consumedInProcess.has(token)) return null;
+      const age = _nowFn() - Date.parse(rec.issuedAt);
+      return Number.isFinite(age) && age <= CONSENT_TTL_MS ? {} : null;
     }
-    const rec = await scopeBackends()?.consent?.get(token);
-    return !!rec && typeof rec === "object" && rec.who === scopeIdentity() && rec.intentHash === intentHash;
+    const be = scopeBackends()?.consent;
+    const rec = await be?.get(token);
+    if (!be || !rec || typeof rec !== "object" || rec.who !== scopeIdentity() || rec.intentHash !== intentHash) return null;
+    const issued = typeof rec.issuedAt === "string" ? Date.parse(rec.issuedAt) : NaN;
+    const age = _nowFn() - issued;
+    const ttl = approvalOn(be) ? REMOTE_APPROVAL_TTL_MS : CONSENT_TTL_MS;
+    if (!Number.isFinite(age) || age < -CLOCK_SKEW_MS || age > ttl) return null;
+    const approved = typeof rec.approvedAt === "string" && Date.parse(rec.approvedAt) >= issued;
+    return !approved && typeof rec.approvalUrl === "string" ? { approvalUrl: rec.approvalUrl } : {};
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -235,8 +245,11 @@ export async function consentGateConfirmed(
   confirm: boolean | undefined,
 ): Promise<ConsentGateResult> {
   if (confirm === true) return consentGateAsync(intent, provided);
-  if (typeof provided === "string" && TOKEN_SHAPE.test(provided) && (await tokenMatchesIntent(intent, provided))) {
-    return { ok: false, reason: "needs_confirmation", newToken: provided };
+  const usable = typeof provided === "string" && TOKEN_SHAPE.test(provided) ? await usableToken(intent, provided) : null;
+  if (usable) {
+    // Still waiting for the user: keep the approval link in the result.
+    noteApproval(usable.approvalUrl);
+    return { ok: false, reason: "needs_confirmation", newToken: provided as string, ...(usable.approvalUrl ? { approvalUrl: usable.approvalUrl } : {}) };
   }
   return consentGateAsync(intent, undefined);
 }
