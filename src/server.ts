@@ -9,7 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
-import { isRemoteScope, scopeNotes } from "./scope.js";
+import { isRemoteScope, scopeNotes, scopeStore } from "./scope.js";
 import { QUOTE_TOOL, QuoteInputSchema, runQuote } from "./tools/quote.js";
 import { PAY_TOOL, PayInputSchema, runPay } from "./tools/pay.js";
 import { BATCH_PAY_TOOL, BatchPayInputSchema, runBatchPay } from "./tools/batch-pay.js";
@@ -180,8 +180,9 @@ export const REMOTE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "q402_memory_summary", "q402_vendor_history", "q402_agent_spend_report",
   // recurring_create / recurring_resume start future payouts with only confirm:true
   // (no preview -> consent token), so they stay local-only until they get the gate.
-  // pause / skip_next stay local with resume (can't be undone remotely).
-  "q402_recurring_list", "q402_recurring_cancel", "q402_recurring_fires",
+  // pause / skip_next stay local with resume (can't be undone remotely), and so
+  // does cancel: it can't be undone anywhere and has no consent gate (audit round 3).
+  "q402_recurring_list", "q402_recurring_fires",
   "q402_bridge_quote", "q402_bridge_send", "q402_bridge_history", "q402_bridge_gas_tank",
   "q402_oft_quote", "q402_oft_send", "q402_oft_history",
   "q402_yield_reserves", "q402_yield_positions", "q402_yield_deposit", "q402_yield_withdraw", "q402_yield_cancel",
@@ -193,7 +194,8 @@ export const REMOTE_TOOL_NAMES: ReadonlySet<string> = new Set([
   // funds on confirm:true alone (audit 12-21, C1) -> local-only until gated.
   // refund only returns funds to the buyer after the timeout.
   "q402_escrow_status", "q402_escrow_refund",
-  "q402_redstone_feeds", "q402_redstone_trigger_list", "q402_redstone_trigger_cancel",
+  // redstone_trigger_cancel is permanent and ungated -> local-only (audit round 3).
+  "q402_redstone_feeds", "q402_redstone_trigger_list",
 ]);
 
 /** Remote tools that go through the consent gate (and so the approval page). */
@@ -330,10 +332,11 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async req => {
-    // One note per call, even if a host reuses a scope for several calls.
-    const notes = scopeNotes();
-    if (notes) delete notes.approvalUrl;
-    return withApprovalNote(await routeCall(req.params.name, req.params.arguments));
+    // Each call gets its own notes: calls batched into one HTTP request run
+    // side by side in one scope and must not swap approval links (audit round 3).
+    const run = async () => withApprovalNote(await routeCall(req.params.name, req.params.arguments));
+    const scope = scopeStore.getStore();
+    return scope ? scopeStore.run({ ...scope, notes: {} }, run) : run();
   });
 
   async function routeCall(name: string, args: Record<string, unknown> | undefined) {
@@ -346,6 +349,12 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
         isError: true,
         content: [jsonText({ error: `${name} is not available on the remote Q402 server. Install the local MCP (npx -y @quackai/q402-mcp) to use it.`, tool: name })],
       };
+    }
+    // Remote: walletId is shown on the approval page, so it must be a plain
+    // address, never free text (audit round 3).
+    const wid = (args as { walletId?: unknown } | undefined)?.walletId;
+    if (isRemote() && wid !== undefined && wid !== "" && (typeof wid !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(wid))) {
+      return { isError: true, content: [jsonText({ error: "walletId must be a 0x wallet address", tool: name })] };
     }
     try {
       switch (name) {

@@ -119,18 +119,28 @@ export const PayInputSchema = z.object({
     ),
   hookParams: z
     .object({
-      recipientAgentId: z.string().optional().describe("ReputationGate: the recipient's ERC-8004 agent id."),
+      // Same shapes the server accepts, so nothing else can reach the approval page (audit round 3).
+      recipientAgentId: z
+        .string()
+        .regex(/^(?:[a-z0-9-]{1,32}:)?\d{1,78}$/, "recipientAgentId must be an ERC-8004 agent id like 12345 or bsc:12345")
+        .optional()
+        .describe("ReputationGate: the recipient's ERC-8004 agent id."),
       condition: z
         .object({
           kind: z.enum(["price", "timestamp"]),
-          feed: z.string().optional().describe('Chainlink feed pair for kind="price", e.g. "BTC/USD".'),
+          feed: z
+            .string()
+            .regex(/^[A-Za-z0-9]{1,12}\/[A-Za-z0-9]{1,12}$/, 'feed must be a pair like "BTC/USD"')
+            .optional()
+            .describe('Chainlink feed pair for kind="price", e.g. "BTC/USD".'),
           op: z.enum([">=", "<=", ">", "<", "after", "before"]),
           value: z.number().describe('USD price (kind="price") or unix seconds (kind="timestamp").'),
         })
         .optional()
         .describe('ConditionalOracle: settle only when this condition holds, e.g. { kind:"price", feed:"BTC/USD", op:">=", value:80000 }.'),
       splits: z
-        .array(z.object({ recipient: z.string(), bps: z.number() }))
+        .array(z.object({ recipient: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "split recipient must be a 0x address"), bps: z.number() }))
+        .max(10, "at most 10 split legs")
         .optional()
         .describe("MultiPayeeSplit: per-payment N-way split; bps must sum to 10000."),
     })

@@ -11,6 +11,16 @@
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
 import { consentGateConfirmed } from "../consent.js";
+import { isRemoteScope } from "../scope.js";
+
+/** Raw 6-decimal units as a plain decimal string, e.g. "25000000" -> "25". */
+function sixDec(raw: string): string {
+  const s = raw.replace(/^0+(?=\d)/, "").padStart(7, "0");
+  const whole = s.slice(0, -6).replace(/^0+(?=\d)/, "");
+  const frac = s.slice(-6).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
 
 const OFT_CHAINS = ["eth", "arbitrum", "mantle", "monad", "xlayer"] as const;
 
@@ -59,11 +69,19 @@ export async function runOftSend(input: z.infer<typeof OftSendInputSchema>) {
   }
 
   // -- Two-phase consent - LIVE bridge MOVES FUNDS -----------------------
+  const usdt0 = sixDec(input.amount);
+  if (isRemoteScope() && Number(usdt0) > CONFIG.maxAmountPerCallUsd) {
+    return {
+      content: [{ type: "text" as const, text: `Refused: ${usdt0} USDT0 is over the per-call cap of $${CONFIG.maxAmountPerCallUsd}. Split it into smaller bridges.` }],
+      isError: true,
+    };
+  }
   const consentIntent = {
     t: "oft",
     src: input.src,
     dst: input.dst,
     amount: input.amount,
+    usdt0,
     maxFeeRaw: input.maxFeeRaw ?? null,
     wid: (input.walletId ?? "").toLowerCase(),
   };
