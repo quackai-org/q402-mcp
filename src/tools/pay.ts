@@ -122,7 +122,7 @@ export const PayInputSchema = z.object({
       // Same shapes the server accepts, so nothing else can reach the approval page (audit round 3).
       recipientAgentId: z
         .string()
-        .regex(/^(?:[a-z0-9-]{1,32}:)?\d{1,78}$/, "recipientAgentId must be an ERC-8004 agent id like 12345 or bsc:12345")
+        .regex(/^(?:[A-Za-z0-9-]{1,32}:){0,3}\d{1,78}$/, "recipientAgentId must be an ERC-8004 agent id like 12345, bsc:12345 or eip155:56:12345")
         .optional()
         .describe("ReputationGate: the recipient's ERC-8004 agent id."),
       condition: z
