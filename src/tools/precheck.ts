@@ -28,6 +28,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
+import { isRemoteScope } from "../scope.js";
 import {
   signEip3009,
   buildXPaymentHeader,
@@ -128,6 +129,7 @@ function _effectiveCachePath(): string {
 }
 
 function _loadCacheFile(): void {
+  if (isRemoteScope()) return; // remote MCP: no local files (per-user isolation)
   if (_cacheLoaded) return;
   _cacheLoaded = true;
   try {
@@ -147,6 +149,7 @@ function _loadCacheFile(): void {
 }
 
 function _persistCacheFile(): void {
+  if (isRemoteScope()) return; // remote MCP: no local files (per-user isolation)
   try {
     const path = _effectiveCachePath();
     mkdirSync(dirname(path), { recursive: true });

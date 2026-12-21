@@ -15,6 +15,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, renameSyn
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
+import { isRemoteScope } from "./scope.js";
 export const CONSENT_STORE_PATH = join(homedir(), ".q402", "consent-tokens.json");
 
 const MAX_STORE_BYTES = 256 * 1024;
@@ -39,6 +40,7 @@ export interface ConsentRecord {
 type StoreMap = Record<string, ConsentRecord>;
 
 export function readConsentStore(path = CONSENT_STORE_PATH): StoreMap {
+  if (isRemoteScope()) return {}; // remote MCP: no local files (per-user isolation)
   try {
     if (!existsSync(path)) return {};
     const size = statSync(path).size;
@@ -76,6 +78,7 @@ function writeConsentStore(map: StoreMap, path = CONSENT_STORE_PATH): boolean {
 }
 
 export function saveConsentRecord(record: ConsentRecord, path = CONSENT_STORE_PATH): void {
+  if (isRemoteScope()) return; // remote MCP: no local files (per-user isolation)
   const map = readConsentStore(path);
   map[record.token] = record;
 
@@ -103,6 +106,7 @@ export function lookupConsentRecord(
   token: string,
   path = CONSENT_STORE_PATH,
 ): ConsentRecord | undefined {
+  if (isRemoteScope()) return undefined; // remote MCP: no local files (per-user isolation)
   return readConsentStore(path)[token];
 }
 
@@ -112,6 +116,7 @@ export function updateConsentRecord(
   updates: { consumedAt: string; tooFast?: boolean },
   path = CONSENT_STORE_PATH,
 ): boolean {
+  if (isRemoteScope()) return false; // remote MCP: no local files (per-user isolation)
   const map = readConsentStore(path);
   const existing = map[token];
   if (!existing) return false;

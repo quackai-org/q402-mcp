@@ -13,7 +13,7 @@
 
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 
 export const YieldCancelInputSchema = z.object({
   requestId: z
@@ -106,7 +106,7 @@ export async function runYieldCancel(input: z.infer<typeof YieldCancelInputSchem
       ? input.walletId.toLowerCase()
       : CONFIG.walletId ?? undefined;
 
-  const consent = consentGate(
+  const consent = await consentGateAsync(
     { t: "yield-cancel", chain: input.chain, protocol: "zircuit", requestId: input.requestId, walletId: walletId ?? null },
     input.consentToken,
   );

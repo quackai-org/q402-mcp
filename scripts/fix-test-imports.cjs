@@ -9,6 +9,7 @@ const path = require("path");
 const testFiles = [
   path.join(__dirname, "..", "dist-test", "config.test.js"),
   path.join(__dirname, "..", "dist-test", "config-scope.test.js"),
+  path.join(__dirname, "..", "dist-test", "consent-remote.test.js"),
   path.join(__dirname, "..", "dist-test", "travala", "travala.test.js"),
   path.join(__dirname, "..", "dist-test", "travala", "live-adapter.test.js"),
   path.join(__dirname, "..", "dist-test", "sandbox-receipt.test.js"),
@@ -32,6 +33,7 @@ for (const file of testFiles) {
     .replace(/from "os"/g, 'from "node:os"')
     .replace(/from "fs"/g, 'from "node:fs"')
     .replace(/from "path"/g, 'from "node:path"')
-    .replace(/from "async_hooks"/g, 'from "node:async_hooks"');
+    .replace(/from "async_hooks"/g, 'from "node:async_hooks"')
+    .replace(/from "crypto"/g, 'from "node:crypto"');
   fs.writeFileSync(file, content);
 }

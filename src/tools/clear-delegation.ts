@@ -29,7 +29,7 @@
 import { z } from "zod";
 import { Wallet, JsonRpcProvider } from "ethers";
 import { CONFIG, detectAgenticModes, resolveApiKey } from "../config.js";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 import { CHAIN_CONFIG, CHAIN_KEYS, type ChainConfig, type ChainKey } from "../chains.js";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -204,7 +204,7 @@ export async function runClearDelegation(input: ClearDelegationInput): Promise<C
     mode,
     walletId: resolvedWalletId,
   };
-  const consent = consentGate(consentIntent, input.consentToken);
+  const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {
     const gasNote =
       input.chain === "eth"

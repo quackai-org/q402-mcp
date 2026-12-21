@@ -56,7 +56,7 @@ import {
   type PayResult,
 } from "../client.js";
 import type { AvailableWallet, WalletModeRequest } from "./pay.js";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 
 const RECIPIENT_LIMIT_TRIAL = 5;
 const RECIPIENT_LIMIT_PAID  = 20;
@@ -300,7 +300,7 @@ export async function runBatchPay(input: BatchPayInput): Promise<BatchPaySummary
     wm: input.walletMode ?? "",
     wid: (input.walletId ?? "").toLowerCase(),
   };
-  const consent = consentGate(consentIntent, input.consentToken);
+  const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {
     const total = input.recipients.reduce((s, r) => s + Number(r.amount), 0);
     const lines = input.recipients

@@ -12,7 +12,7 @@
  */
 
 import { z } from "zod";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 import { CONFIG } from "../config.js";
 import { getTravelMode } from "../travala/adapter.js";
 import { TravalaPaymentRequiredError } from "../travala/adapter.js";
@@ -76,7 +76,7 @@ export async function runBookHotel(input: BookHotelInput) {
     currency,
     guests: input.guests ?? 1,
   };
-  const consent = consentGate(intent, input.consentToken);
+  const consent = await consentGateAsync(intent, input.consentToken);
   if (!consent.ok) {
     return {
       status: "needs_confirmation",

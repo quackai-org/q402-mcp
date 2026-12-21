@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
-import { consentGate } from "../consent.js";
+import { consentGateAsync } from "../consent.js";
 
 const OFT_CHAINS = ["eth", "arbitrum", "mantle", "monad", "xlayer"] as const;
 
@@ -67,7 +67,7 @@ export async function runOftSend(input: z.infer<typeof OftSendInputSchema>) {
     maxFeeRaw: input.maxFeeRaw ?? null,
     wid: (input.walletId ?? "").toLowerCase(),
   };
-  const consent = consentGate(consentIntent, input.consentToken);
+  const consent = await consentGateAsync(consentIntent, input.consentToken);
   const previewToken = consent.ok ? "" : consent.newToken;
   if (input.confirm !== true || !consent.ok) {
     const walletDesc = typeof input.walletId === "string" && input.walletId.length > 0 ? `wallet ${input.walletId.toLowerCase()}` : "your default Agent Wallet";

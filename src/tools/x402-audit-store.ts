@@ -16,6 +16,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync } from "no
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
+import { isRemoteScope } from "../scope.js";
 export const X402_AUDIT_PATH = join(homedir(), ".q402", "x402-audit.json");
 
 const MAX_STORE_BYTES = 512 * 1024;
@@ -62,6 +63,7 @@ export interface X402AuditRecord {
 type StoreMap = Record<string, X402AuditRecord>;
 
 export function readX402Audit(path = X402_AUDIT_PATH): StoreMap {
+  if (isRemoteScope()) return {}; // remote MCP: no local files (per-user isolation)
   try {
     if (!existsSync(path)) return {};
     const size = statSync(path).size;
@@ -90,6 +92,7 @@ function writeX402Audit(map: StoreMap, path = X402_AUDIT_PATH): void {
 }
 
 export function saveX402AuditRecord(record: X402AuditRecord, path = X402_AUDIT_PATH): void {
+  if (isRemoteScope()) return; // remote MCP: no local files (per-user isolation)
   const map = readX402Audit(path);
   const toSave: X402AuditRecord = { ...record };
   if (toSave.consentIssuedAt && toSave.consentConsumedAt) {
@@ -124,6 +127,7 @@ export function listX402AuditRecords(
   window: "24h" | "7d" | "30d" | "all" = "7d",
   path = X402_AUDIT_PATH,
 ): X402AuditRecord[] {
+  if (isRemoteScope()) return []; // remote MCP: no local files (per-user isolation)
   const map = readX402Audit(path);
   const all = Object.values(map);
   if (window === "all") return all.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
