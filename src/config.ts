@@ -436,17 +436,47 @@ export { isRemoteScope };
  * envValue() see ONLY `values` (never process.env), the config is frozen,
  * local file stores are switched off, and consent uses `backends.consent`.
  */
+/**
+ * The ONLY user values a remote scope accepts (audit M1). Private keys,
+ * relay URLs, travel and GIWA settings are dropped: a remote user can't make
+ * the server sign with a key or call a host of their choosing.
+ */
+export const REMOTE_SCOPE_KEYS: ReadonlySet<string> = new Set([
+  "Q402_TRIAL_API_KEY",
+  "Q402_MULTICHAIN_API_KEY",
+  "Q402_API_KEY",
+  "Q402_AGENT_WALLET_ADDRESS",
+  "Q402_MAX_AMOUNT_PER_CALL",
+  "Q402_ALLOWED_RECIPIENTS",
+  "Q402_ENABLE_REAL_PAYMENTS",
+  "Q402_BUILDER_CODE",
+]);
+
+export interface ScopeOptions {
+  /** Host-chosen relay base (server-side setting, never from the user). */
+  relayBaseUrl?: string;
+}
+
 export function runWithScope<T>(
   values: Record<string, string | undefined>,
   fn: () => T,
   backends: ScopeBackends = {},
+  opts: ScopeOptions = {},
 ): T {
-  const env: Readonly<Record<string, string | undefined>> = Object.freeze({ ...values });
-  const scope: RequestScope = {
-    config: Object.freeze(configFromEnv(env, { remote: true })),
-    env,
-    backends: Object.freeze({ ...backends }),
-  };
+  const clean: Record<string, string | undefined> = {};
+  for (const k of Object.keys(values)) {
+    if (REMOTE_SCOPE_KEYS.has(k) && typeof values[k] === "string") clean[k] = values[k];
+  }
+  const env: Readonly<Record<string, string | undefined>> = Object.freeze(clean);
+  const base = configFromEnv(env, { remote: true });
+  const config: Config = Object.freeze({
+    ...base,
+    privateKey: null,
+    agenticPrivateKey: null,
+    relayBaseUrl: (opts.relayBaseUrl ?? DEFAULT_RELAY_BASE).replace(/\/$/, ""),
+    allowedRecipients: Object.freeze([...base.allowedRecipients]) as string[],
+  });
+  const scope: RequestScope = { config, env, backends: Object.freeze({ ...backends }) };
   return scopeStore.run(scope, fn);
 }
 

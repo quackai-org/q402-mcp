@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
+import { isRemoteScope } from "./scope.js";
 import { QUOTE_TOOL, QuoteInputSchema, runQuote } from "./tools/quote.js";
 import { PAY_TOOL, PayInputSchema, runPay } from "./tools/pay.js";
 import { BATCH_PAY_TOOL, BatchPayInputSchema, runBatchPay } from "./tools/batch-pay.js";
@@ -143,16 +144,20 @@ export const REMOTE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "q402_quote", "q402_balance", "q402_pay", "q402_batch_pay", "q402_receipt",
   "q402_wallet_status", "q402_agentic_info",
   "q402_memory_summary", "q402_vendor_history", "q402_agent_spend_report",
-  "q402_recurring_list", "q402_recurring_create", "q402_recurring_cancel", "q402_recurring_fires",
-  "q402_recurring_pause", "q402_recurring_resume", "q402_recurring_skip_next",
+  // recurring_create / recurring_resume start future payouts with only confirm:true
+  // (no preview -> consent token), so they stay local-only until they get the gate.
+  "q402_recurring_list", "q402_recurring_cancel", "q402_recurring_fires",
+  "q402_recurring_pause", "q402_recurring_skip_next",
   "q402_bridge_quote", "q402_bridge_send", "q402_bridge_history", "q402_bridge_gas_tank",
   "q402_oft_quote", "q402_oft_send", "q402_oft_history",
   "q402_yield_reserves", "q402_yield_positions", "q402_yield_deposit", "q402_yield_withdraw", "q402_yield_cancel",
   "q402_stake", "q402_unstake", "q402_stake_positions",
   "q402_request_create", "q402_request_status", "q402_request_pay",
-  "q402_escrow_create", "q402_escrow_status", "q402_escrow_lock", "q402_escrow_release",
-  "q402_escrow_refund", "q402_escrow_dispute",
-  "q402_redstone_feeds", "q402_redstone_trigger_create", "q402_redstone_trigger_list", "q402_redstone_trigger_cancel",
+  // escrow create/lock/release/dispute and redstone_trigger_create move or commit
+  // funds on confirm:true alone (audit 12-21, C1) -> local-only until gated.
+  // refund only returns funds to the buyer after the timeout.
+  "q402_escrow_status", "q402_escrow_refund",
+  "q402_redstone_feeds", "q402_redstone_trigger_list", "q402_redstone_trigger_cancel",
 ]);
 
 export interface CreateServerOptions {
@@ -265,6 +270,10 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async req => {
     const { name, arguments: args } = req.params;
+    if (remote && !isRemoteScope()) {
+      // Never fall back to the host's own config / file stores (audit H1).
+      return { isError: true, content: [jsonText({ error: "remote call without a user scope", tool: name })] };
+    }
     if (remote && !REMOTE_TOOL_NAMES.has(name)) {
       return {
         isError: true,

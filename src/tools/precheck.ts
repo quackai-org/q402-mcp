@@ -29,6 +29,7 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
 import { isRemoteScope } from "../scope.js";
+import { envValue } from "../config.js";
 import {
   signEip3009,
   buildXPaymentHeader,
@@ -166,6 +167,9 @@ function _persistCacheFile(): void {
 }
 
 export function getVerdictFromCache(address: string): PrecheckVerdict | null {
+  // Remote: the process-wide cache would leak which addresses other users
+  // paid (and could be poisoned across users) - always re-check (audit M2).
+  if (isRemoteScope()) return null;
   _loadCacheFile();
   const key = address.toLowerCase();
   const entry = _verdictCache.get(key);
@@ -178,6 +182,7 @@ export function getVerdictFromCache(address: string): PrecheckVerdict | null {
 }
 
 export function setVerdictInCache(address: string, verdict: PrecheckVerdict): void {
+  if (isRemoteScope()) return;
   _loadCacheFile();
   _verdictCache.set(address.toLowerCase(), {
     verdict,
@@ -212,7 +217,8 @@ export function resetPrecheckState(): void {
 // ── Core logic ─────────────────────────────────────────────────────────────────
 
 export function isPrecheckOptedOut(): boolean {
-  return process.env[PRECHECK_OPT_OUT_ENV] === "1";
+  // Remote users can't opt out (not in REMOTE_SCOPE_KEYS); stdio reads env as before.
+  return envValue(PRECHECK_OPT_OUT_ENV) === "1";
 }
 
 /**

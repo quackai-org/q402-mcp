@@ -12,6 +12,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 
 import { CONFIG, runWithScope, envValue, isRemoteScope, resolveApiKey } from "./config.js";
+import { getVerdictFromCache, setVerdictInCache } from "./tools/precheck.js";
 
 const KEY_A = "q402_live_" + "a".repeat(40);
 const KEY_B = "q402_live_" + "b".repeat(40);
@@ -90,5 +91,50 @@ describe("S-5: scoped CONFIG is read-only", () => {
       assert.throws(() => { (CONFIG as unknown as Record<string, unknown>)["apiKey"] = KEY_B; }, /read-only/);
       assert.equal(CONFIG.apiKey, KEY_A);
     });
+  });
+});
+
+describe("S-6 (audit M1): only allowlisted user values reach a scope", () => {
+  test("private keys, relay URL and unknown keys are dropped", () => {
+    const pk = "0x" + "1".repeat(64);
+    runWithScope({
+      Q402_MULTICHAIN_API_KEY: KEY_A,
+      Q402_PRIVATE_KEY: pk,
+      Q402_AGENTIC_PRIVATE_KEY: pk,
+      Q402_GIWA_PRIVATE_KEY: pk,
+      Q402_RELAY_BASE_URL: "http://169.254.169.254/latest",
+      TRAVEL_MODE: "live",
+    }, () => {
+      assert.equal(CONFIG.privateKey, null);
+      assert.equal(CONFIG.agenticPrivateKey, null);
+      assert.equal(envValue("Q402_PRIVATE_KEY"), undefined);
+      assert.equal(envValue("Q402_GIWA_PRIVATE_KEY"), undefined);
+      assert.equal(envValue("Q402_RELAY_BASE_URL"), undefined);
+      assert.equal(CONFIG.relayBaseUrl, "https://q402.quackai.ai/api");
+      assert.equal(CONFIG.apiKey, KEY_A);
+    });
+  });
+  test("the host (not the user) can set the relay base", () => {
+    runWithScope({ Q402_MULTICHAIN_API_KEY: KEY_A }, () => {
+      assert.equal(CONFIG.relayBaseUrl, "https://preview.example/api");
+    }, {}, { relayBaseUrl: "https://preview.example/api/" });
+  });
+});
+
+describe("S-7 (audit L2): scoped config is deeply read-only", () => {
+  test("allowedRecipients can't be mutated", () => {
+    runWithScope({ Q402_MULTICHAIN_API_KEY: KEY_A, Q402_ALLOWED_RECIPIENTS: "0x" + "2".repeat(40) }, () => {
+      assert.throws(() => (CONFIG.allowedRecipients as string[]).push("0x" + "3".repeat(40)));
+      assert.equal(CONFIG.allowedRecipients.length, 1);
+    });
+  });
+});
+
+describe("S-8 (audit M2): no shared precheck cache across remote users", () => {
+  test("a verdict cached in one scope is invisible in another", () => {
+    const addr = "0x" + "4".repeat(40);
+    const verdict = { risk: "low", flags: [], checkedAt: new Date().toISOString(), source: "test" } as never;
+    runWithScope({ Q402_MULTICHAIN_API_KEY: KEY_A }, () => setVerdictInCache(addr, verdict));
+    runWithScope({ Q402_MULTICHAIN_API_KEY: KEY_B }, () => assert.equal(getVerdictFromCache(addr), null));
   });
 });
