@@ -21,7 +21,7 @@
 
 import { Wallet, hexlify, parseUnits, randomBytes } from "ethers";
 import { z } from "zod";
-import { CONFIG, isValidPrivateKey, ENV } from "../config.js";
+import { CONFIG, isValidPrivateKey, envValue } from "../config.js";
 import { CHAIN_CONFIG } from "../chains.js";
 import {
   consentGate,
@@ -128,7 +128,7 @@ async function checkEip7702Delegation(address: string): Promise<DelegationStatus
 // Read env dynamically so test overrides to process.env are respected.
 // Falls back to ENV (which contains ~/.q402/mcp.env values loaded at startup).
 function dynEnv(key: string): string | undefined {
-  return process.env[key] ?? (ENV as Record<string, string | undefined>)[key];
+  return envValue(key);
 }
 
 // ── Input schema ───────────────────────────────────────────────────────────────

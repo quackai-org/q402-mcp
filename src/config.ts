@@ -18,6 +18,7 @@
  * relay credit is consumed.
  */
 
+import { AsyncLocalStorage }                  from "node:async_hooks";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir }                            from "node:os";
 import { join }                               from "node:path";
@@ -306,7 +307,16 @@ function parseMaxAmount(raw: string | undefined): number {
   return n;
 }
 
-export function loadConfig(): Config {
+/**
+ * Build a Config from an explicit env-like map. `loadConfig()` feeds it the
+ * process-wide ENV (stdio install); the remote MCP endpoint feeds it the
+ * per-request values that belong to the signed-in user (see runWithScope),
+ * so one server process can serve many users without sharing keys.
+ */
+export function configFromEnv(
+  ENV: Readonly<Record<string, string | undefined>>,
+  opts: { remote?: boolean } = {},
+): Config {
   const trialApiKey      = ENV.Q402_TRIAL_API_KEY      ?? null;
   const multichainApiKey = ENV.Q402_MULTICHAIN_API_KEY ?? null;
   const legacyApiKey     = ENV.Q402_API_KEY            ?? null;
@@ -360,9 +370,9 @@ export function loadConfig(): Config {
 
   // Travala vars are read directly from process.env (not ENV) because they are
   // not Q402_* prefixed and therefore not merged from ~/.q402/mcp.env.
-  const travelMode = process.env["TRAVEL_MODE"] === "live" ? "live" as const : "mock" as const;
-  const travalaAgentId   = process.env["TRAVALA_AGENT_ID"]     ?? null;
-  const travalaRewardWallet = process.env["TRAVALA_REWARD_WALLET"] ?? null;
+  const travelMode = !opts.remote && process.env["TRAVEL_MODE"] === "live" ? "live" as const : "mock" as const;
+  const travalaAgentId   = opts.remote ? null : process.env["TRAVALA_AGENT_ID"]     ?? null;
+  const travalaRewardWallet = opts.remote ? null : process.env["TRAVALA_REWARD_WALLET"] ?? null;
 
   // Builder Code for onchain attribution (Base Builder Codes / ERC-8021).
   // Format: 1-32 lowercase letters, numbers, or underscores. Null = feature off.
@@ -405,6 +415,43 @@ export function loadConfig(): Config {
  * When more than one mode is configured, callers (q402_pay, batch_pay)
  * MUST ask the user which wallet to use. The MCP server cannot guess.
  */
+export function loadConfig(): Config {
+  return configFromEnv(ENV);
+}
+
+/**
+ * Per-request scope for the remote (HTTP) MCP endpoint. Inside a scope,
+ * CONFIG and envValue() resolve ONLY from the scope's values - never from
+ * process.env - so server secrets and other users' keys can't leak into a
+ * tool call. Outside any scope (stdio), behaviour is unchanged.
+ */
+export interface RequestScope {
+  config: Config;
+  env: Readonly<Record<string, string | undefined>>;
+}
+const scopeStore = new AsyncLocalStorage<RequestScope>();
+
+export function currentScope(): RequestScope | undefined {
+  return scopeStore.getStore();
+}
+
+export function isRemoteScope(): boolean {
+  return scopeStore.getStore() !== undefined;
+}
+
+export function runWithScope<T>(values: Record<string, string | undefined>, fn: () => T): T {
+  const env: Readonly<Record<string, string | undefined>> = Object.freeze({ ...values });
+  return scopeStore.run({ config: Object.freeze(configFromEnv(env, { remote: true })), env }, fn);
+}
+
+/** Env lookup that respects the request scope (remote) and otherwise keeps
+ *  the stdio precedence: live process.env first, then the startup ENV. */
+export function envValue(key: string): string | undefined {
+  const scope = scopeStore.getStore();
+  if (scope) return scope.env[key];
+  return process.env[key] ?? (ENV as Record<string, string | undefined>)[key];
+}
+
 export interface AgenticModes {
   modeA: boolean;
   modeB: boolean;
@@ -436,7 +483,23 @@ export function detectAgenticModes(c: Config = CONFIG): AgenticModes {
 }
 
 /** Single shared instance - env is parsed once at process start. */
-export const CONFIG = loadConfig();
+const BASE_CONFIG: Config = loadConfig();
+export const CONFIG: Config = new Proxy({} as Config, {
+  get: (_t, k) => (scopeStore.getStore()?.config ?? BASE_CONFIG)[k as keyof Config],
+  has: (_t, k) => k in (scopeStore.getStore()?.config ?? BASE_CONFIG),
+  ownKeys: () => Reflect.ownKeys(scopeStore.getStore()?.config ?? BASE_CONFIG),
+  getOwnPropertyDescriptor: (_t, k) => {
+    const d = Object.getOwnPropertyDescriptor(scopeStore.getStore()?.config ?? BASE_CONFIG, k);
+    return d ? { ...d, configurable: true } : undefined;
+  },
+  // stdio keeps the old mutable-object behaviour (tests patch it); inside a
+  // remote request scope the per-user config is frozen and can't be changed.
+  set: (_t, k, v) => {
+    if (scopeStore.getStore()) throw new Error("CONFIG is read-only inside a request scope");
+    (BASE_CONFIG as unknown as Record<string | symbol, unknown>)[k] = v;
+    return true;
+  },
+});
 
 /**
  * Permanent trial chains (gasless, Q402-sponsored): BNB Chain + Base.

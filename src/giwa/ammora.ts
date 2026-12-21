@@ -18,7 +18,7 @@
  */
 
 import type { Address, Hex, LocalAccount, PublicClient, TransactionReceipt, WalletClient } from "viem";
-import { ENV } from "../config.js";
+import { envValue } from "../config.js";
 
 export const GIWA = {
   chainId: 91342,
@@ -85,7 +85,7 @@ const erc20Abi = [
 ] as const;
 
 function env(key: string): string | undefined {
-  return process.env[key] ?? (ENV as Record<string, string | undefined>)[key];
+  return envValue(key);
 }
 
 /** The GIWA signer key, null when unset; throws when set but malformed (never falls back to another key). */
