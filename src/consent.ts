@@ -283,6 +283,19 @@ function approvalOn(be: { requireApproval?: boolean }): boolean {
   return be.requireApproval !== false;
 }
 
+/**
+ * The tools' texts say a consent token lasts ~120 seconds, which is right for
+ * the local install. With the approval page it lasts longer; told "120
+ * seconds", the model reports a link as expired while it still works and
+ * makes the user approve again. Returns the real window, or null when the
+ * local text is right.
+ */
+export function remoteTokenLifetime(): string | null {
+  if (!isRemoteScope()) return null;
+  const be = scopeBackends()?.consent;
+  return be && approvalOn(be) ? `${REMOTE_APPROVAL_TTL_MS / 60_000} minutes` : null;
+}
+
 /** The approval page shows the stored intent; never store a cut-down copy. */
 const MAX_INTENT_JSON = 16_384;
 

@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
+import { remoteTokenLifetime } from "./consent.js";
 import { isRemoteScope, scopeNotes, scopeStore } from "./scope.js";
 import { QUOTE_TOOL, QuoteInputSchema, runQuote } from "./tools/quote.js";
 import { PAY_TOOL, PayInputSchema, runPay } from "./tools/pay.js";
@@ -135,6 +136,12 @@ const APPROVAL_NEXT_STEP =
   "ask you to and you can use their browser, open the link, check every recipient and amount, and press Approve for them. " +
   "Then call the same tool again with the same arguments and the consentToken.";
 
+/** "~120 seconds" / "~120s" -> how long a token really lasts for this caller. */
+function tokenLifetimeText(s: string): string {
+  const real = remoteTokenLifetime();
+  return real ? s.replace(/~120 ?s(?:econds)?\b/g, real) : s;
+}
+
 /**
  * Some tools return plain text instead of going through jsonText. Make sure
  * the approval link still reaches the user, or the request could never be
@@ -142,8 +149,14 @@ const APPROVAL_NEXT_STEP =
  */
 function withApprovalNote<T>(res: T): T {
   const url = scopeNotes()?.approvalUrl;
-  const content = (res as { content?: unknown })?.content;
-  if (!url || !Array.isArray(content)) return res;
+  const raw = (res as { content?: unknown })?.content;
+  if (!url || !Array.isArray(raw)) return res;
+  const content: unknown[] = raw.map((c: unknown) =>
+    !!c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string"
+      ? { ...(c as object), text: tokenLifetimeText((c as { text: string }).text) }
+      : c,
+  );
+  res = { ...(res as object), content } as T;
   const shown = content.some(
     c => !!c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" && (c as { text: string }).text.includes(url),
   );
@@ -217,7 +230,9 @@ function remoteToolView<T extends { name: string; description?: string }>(t: T):
     (REMOTE_APPROVAL_TOOLS.has(t.name)
       ? "Moving funds also needs Approve on the q402.quackai.ai page linked in the result (approvalRequired.url), pressed by the user or by you when they ask. "
       : "");
-  return { ...t, description: lead + (t.description ?? "") };
+  // The arguments' descriptions mention the token lifetime too.
+  const view = JSON.parse(tokenLifetimeText(JSON.stringify(t))) as T;
+  return { ...view, description: lead + (view.description ?? "") };
 }
 
 export interface CreateServerOptions {

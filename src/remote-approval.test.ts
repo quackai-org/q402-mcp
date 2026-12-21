@@ -351,3 +351,34 @@ describe("A-13 audit round 4", () => {
     }
   });
 });
+
+describe("A-14 token lifetime text matches the approval window", () => {
+  const list = async (remote: boolean, scope: boolean) => {
+    const run = async () => {
+      const server = createQ402Server({ remote });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "t", version: "1" });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      try { return JSON.stringify((await client.listTools()).tools); } finally { await client.close(); await server.close(); }
+    };
+    return scope ? runWithScope({ Q402_API_KEY: KEY }, run, { consent: approvalBackend() }) : run();
+  };
+  test("remote: 10 minutes everywhere, never 120 seconds", async () => {
+    const tools = await list(true, true);
+    assert.doesNotMatch(tools, /~120/);
+    assert.match(tools, /expires in 10 minutes/);
+    const payArgs = { chain: "bnb", token: "USDT", amount: "1", to: "0x" + "a".repeat(40), confirm: true };
+    const bridgeArgs = { src: "eth", dst: "avax", amount: "1000000", sandbox: false, confirm: true };
+    for (const [name, args] of [["q402_pay", payArgs], ["q402_bridge_send", bridgeArgs]] as const) {
+      const res = await handleRemoteMcpRequest(rpc(name, args), { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: approvalBackend() } });
+      const text = JSON.stringify(await res.json());
+      assert.doesNotMatch(text, /~120/, name);
+      assert.match(text, /expires in 10 minutes/, name);
+    }
+  });
+  test("local install keeps 120 seconds", async () => {
+    const tools = await list(false, false);
+    assert.match(tools, /~120 seconds/);
+    assert.doesNotMatch(tools, /10 minutes/);
+  });
+});
