@@ -9,11 +9,11 @@
  * that user's values and the host's per-user consent backend.
  */
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { createQ402Server } from "./server.js";
+import { createRemoteQ402Server } from "./server.js";
 import { runWithScope } from "./config.js";
 import type { ScopeBackends } from "./scope.js";
 
-export { createQ402Server, REMOTE_TOOL_NAMES, type CreateServerOptions } from "./server.js";
+export { createRemoteQ402Server, REMOTE_TOOL_NAMES } from "./server.js";
 export { runWithScope, isRemoteScope } from "./config.js";
 export type { RemoteConsentBackend, RemoteConsentRecord, ScopeBackends } from "./scope.js";
 export { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
@@ -36,7 +36,7 @@ export async function handleRemoteMcpRequest(request: Request, opts: RemoteReque
   return runWithScope(
     opts.values,
     async () => {
-      const server = createQ402Server({ remote: true });
+      const server = createRemoteQ402Server();
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,

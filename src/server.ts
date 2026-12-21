@@ -9,7 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
-import { isRemoteScope } from "./scope.js";
+import { isRemoteScope, scopeNotes } from "./scope.js";
 import { QUOTE_TOOL, QuoteInputSchema, runQuote } from "./tools/quote.js";
 import { PAY_TOOL, PayInputSchema, runPay } from "./tools/pay.js";
 import { BATCH_PAY_TOOL, BatchPayInputSchema, runBatchPay } from "./tools/batch-pay.js";
@@ -131,6 +131,20 @@ import {
 } from "./tools/governance-analyze.js";
 
 function jsonText(value: unknown): { type: "text"; text: string } {
+  // Remote: when a preview needs the user's approval on the Q402 page, put the
+  // link and the next step at the top of whatever the tool returned.
+  const url = scopeNotes()?.approvalUrl;
+  if (url && value && typeof value === "object" && !Array.isArray(value)) {
+    value = {
+      approvalRequired: {
+        url,
+        nextStep:
+          "Nothing was sent. Ask the user to open this Q402 link, check every recipient and amount, and press Approve. " +
+          "Then call the same tool again with the same arguments and the consentToken. Do not approve it yourself.",
+      },
+      ...(value as Record<string, unknown>),
+    };
+  }
   return { type: "text", text: JSON.stringify(value, null, 2) };
 }
 
@@ -142,17 +156,20 @@ function jsonText(value: unknown): { type: "text"; text: string } {
  */
 export const REMOTE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "q402_quote", "q402_balance", "q402_pay", "q402_batch_pay", "q402_receipt",
-  "q402_wallet_status", "q402_agentic_info",
+  // wallet_status is local-key only (it tells users to set Q402_PRIVATE_KEY).
+  "q402_agentic_info",
   "q402_memory_summary", "q402_vendor_history", "q402_agent_spend_report",
   // recurring_create / recurring_resume start future payouts with only confirm:true
   // (no preview -> consent token), so they stay local-only until they get the gate.
+  // pause / skip_next stay local with resume (can't be undone remotely).
   "q402_recurring_list", "q402_recurring_cancel", "q402_recurring_fires",
-  "q402_recurring_pause", "q402_recurring_skip_next",
   "q402_bridge_quote", "q402_bridge_send", "q402_bridge_history", "q402_bridge_gas_tank",
   "q402_oft_quote", "q402_oft_send", "q402_oft_history",
   "q402_yield_reserves", "q402_yield_positions", "q402_yield_deposit", "q402_yield_withdraw", "q402_yield_cancel",
   "q402_stake", "q402_unstake", "q402_stake_positions",
-  "q402_request_create", "q402_request_status", "q402_request_pay",
+  // request_create publishes a payable invoice to any recipient without a
+  // consent gate (audit round 2, M2) -> local-only for now.
+  "q402_request_status", "q402_request_pay",
   // escrow create/lock/release/dispute and redstone_trigger_create move or commit
   // funds on confirm:true alone (audit 12-21, C1) -> local-only until gated.
   // refund only returns funds to the buyer after the timeout.
@@ -172,7 +189,9 @@ export interface CreateServerOptions {
  * runWithScope() for the signed-in user.
  */
 export function createQ402Server(opts: CreateServerOptions = {}): Server {
-  const remote = opts.remote === true;
+  // Fail safe: a server built without { remote: true } but used inside a user
+  // scope still behaves as remote (audit round 2, M3).
+  const isRemote = () => opts.remote === true || isRemoteScope();
   const server = new Server(
     { name: PACKAGE_NAME, version: PACKAGE_VERSION },
     { capabilities: { tools: {} } },
@@ -265,16 +284,16 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
       X402_FETCH_TOOL,
       // Semantic wrapper: paid governance proposal analysis via x402.
       GOVERNANCE_ANALYZE_TOOL,
-    ] as Array<{ name: string }>).filter(t => !remote || REMOTE_TOOL_NAMES.has(t.name)),
+    ] as Array<{ name: string }>).filter(t => !isRemote() || REMOTE_TOOL_NAMES.has(t.name)),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async req => {
     const { name, arguments: args } = req.params;
-    if (remote && !isRemoteScope()) {
+    if (opts.remote === true && !isRemoteScope()) {
       // Never fall back to the host's own config / file stores (audit H1).
       return { isError: true, content: [jsonText({ error: "remote call without a user scope", tool: name })] };
     }
-    if (remote && !REMOTE_TOOL_NAMES.has(name)) {
+    if (isRemote() && !REMOTE_TOOL_NAMES.has(name)) {
       return {
         isError: true,
         content: [jsonText({ error: `${name} is not available on the remote Q402 server. Install the local MCP (npx -y @quackai/q402-mcp) to use it.`, tool: name })],
@@ -517,4 +536,9 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
   });
 
   return server;
+}
+
+/** The only factory a remote host should use: remote mode can't be forgotten. */
+export function createRemoteQ402Server(): Server {
+  return createQ402Server({ remote: true });
 }

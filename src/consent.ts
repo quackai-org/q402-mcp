@@ -44,16 +44,21 @@ import {
   CONSENT_TTL_MS,
   CONSENT_MIN_AGE_MS,
 } from "./consent-store.js";
-import { isRemoteScope, scopeBackends, scopeStore } from "./scope.js";
+import { isRemoteScope, scopeBackends, scopeNotes, scopeStore } from "./scope.js";
 
 /** Stable, non-secret identity of the scoped user: hash of their API keys. */
 function scopeIdentity(): string {
   const env = scopeStore.getStore()?.env ?? {};
-  const ids = ["Q402_MULTICHAIN_API_KEY", "Q402_TRIAL_API_KEY", "Q402_API_KEY"]
-    .map(k => (typeof env[k] === "string" ? `${k}=${env[k]}` : ""))
-    .join("|");
-  return sha256(toUtf8Bytes("q402-consent-who|" + ids));
+  const ids = ["Q402_MULTICHAIN_API_KEY", "Q402_TRIAL_API_KEY", "Q402_API_KEY"].map(k =>
+    typeof env[k] === "string" ? env[k] : null,
+  );
+  return sha256(toUtf8Bytes("q402-consent-who|" + JSON.stringify(ids)));
 }
+
+/** With host approval the user needs time to open the page and decide. */
+const REMOTE_APPROVAL_TTL_MS = 10 * 60 * 1000;
+/** Tolerated clock skew between serverless instances. */
+const CLOCK_SKEW_MS = 5_000;
 
 /** Recursively key-sorted JSON so field/object order never changes the hash. */
 export function canonicalIntent(intent: unknown): string {
@@ -100,7 +105,10 @@ export type ConsentGateResult =
         | "too_fast"
         | "unknown"
         | "intent_mismatch"
-        | "store_unwritable";
+        | "store_unwritable"
+        | "needs_approval";
+      /** Remote: the page where the signed-in user approves this request. */
+      approvalUrl?: string;
     };
 
 /**
@@ -221,12 +229,24 @@ export function _setConsentClock(fn: (() => number) | null): void {
 const REMOTE_RECORD_TTL_SEC = Math.ceil(CONSENT_TTL_MS / 1000) + 180;
 const REMOTE_CLAIM_TTL_SEC = REMOTE_RECORD_TTL_SEC + 600;
 
-async function issueRemoteToken(intentHash: string): Promise<string> {
+async function issueRemoteToken(intentHash: string, intentJson: string): Promise<{ token: string; approvalUrl?: string }> {
   const be = scopeBackends()?.consent;
   if (!be) throw new Error("remote consent backend missing");
   const token = "ct_" + randomBytes(16).toString("hex");
-  await be.put(token, { intentHash, issuedAt: new Date(_nowFn()).toISOString(), who: scopeIdentity() }, REMOTE_RECORD_TTL_SEC);
-  return token;
+  const ttl = be.requireApproval ? Math.ceil(REMOTE_APPROVAL_TTL_MS / 1000) + 180 : REMOTE_RECORD_TTL_SEC;
+  const res = await be.put(
+    token,
+    { intentHash, issuedAt: new Date(_nowFn()).toISOString(), who: scopeIdentity(), intent: intentJson.slice(0, 16_384) },
+    ttl,
+  );
+  const approvalUrl = res && typeof res === "object" && typeof res.approvalUrl === "string" ? res.approvalUrl : undefined;
+  if (be.requireApproval && !approvalUrl) throw new Error("approval required but no approval URL");
+  return { token, approvalUrl };
+}
+
+function noteApproval(url: string | undefined): void {
+  const notes = scopeNotes();
+  if (notes && url) notes.approvalUrl = url;
 }
 
 /**
@@ -245,10 +265,14 @@ export async function consentGateAsync(
 
   const be = scopeBackends()?.consent;
   if (!be) return { ok: false, reason: "store_unwritable", newToken: "" };
-  const intentHash = sha256(toUtf8Bytes(canonicalIntent(intent)));
+  const intentJson = canonicalIntent(intent);
+  const intentHash = sha256(toUtf8Bytes(intentJson));
+  const ttlMs = be.requireApproval ? REMOTE_APPROVAL_TTL_MS : CONSENT_TTL_MS;
   const fresh = async (reason: Exclude<ConsentGateResult, { ok: true }>["reason"]) => {
     try {
-      return { ok: false as const, reason, newToken: await issueRemoteToken(intentHash) };
+      const { token, approvalUrl } = await issueRemoteToken(intentHash, intentJson);
+      noteApproval(approvalUrl);
+      return { ok: false as const, reason, newToken: token, ...(approvalUrl ? { approvalUrl } : {}) };
     } catch {
       return { ok: false as const, reason: "store_unwritable" as const, newToken: "" };
     }
@@ -266,8 +290,22 @@ export async function consentGateAsync(
     const issuedMs = typeof record.issuedAt === "string" ? Date.parse(record.issuedAt) : NaN;
     const ageMs = now - issuedMs;
     // Fail closed on a malformed timestamp: NaN would pass both timing gates (M3).
-    if (!Number.isFinite(ageMs) || ageMs < 0) return await fresh("expired");
-    if (ageMs > CONSENT_TTL_MS) return await fresh("expired");
+    if (!Number.isFinite(ageMs) || ageMs < -CLOCK_SKEW_MS) return await fresh("expired");
+    if (ageMs > ttlMs) return await fresh("expired");
+    if (be.requireApproval) {
+      // Only the host page sets approvedAt, after the signed-in user pressed
+      // Approve on the stored intent. Not approved yet: keep the same token.
+      const approvedMs = typeof record.approvedAt === "string" ? Date.parse(record.approvedAt) : NaN;
+      if (!Number.isFinite(approvedMs) || approvedMs < issuedMs) {
+        noteApproval(record.approvalUrl);
+        return {
+          ok: false,
+          reason: "needs_approval",
+          newToken: provided,
+          ...(record.approvalUrl ? { approvalUrl: record.approvalUrl } : {}),
+        };
+      }
+    }
     if (!_timingBypass && ageMs < CONSENT_MIN_AGE_MS) {
       await be.claim(provided, REMOTE_CLAIM_TTL_SEC); // burn it: can't be replayed later
       return await fresh("too_fast");

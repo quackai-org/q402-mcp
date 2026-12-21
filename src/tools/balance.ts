@@ -48,8 +48,10 @@ export interface BalanceSummary {
 }
 
 function mask(key: string | null): string | null {
-  if (!key || key.length < 12) return null;
-  return `${key.slice(0, 12)}…${key.slice(-4)}`;
+  if (!key) return null;
+  // Prefix only says live/test; at most the last 2 secret characters are shown.
+  const prefix = key.startsWith("q402_live_") ? "q402_live_" : key.startsWith("q402_test_") ? "q402_test_" : "key_";
+  return key.length >= 24 ? `${prefix}…${key.slice(-2)}` : `${prefix}…`;
 }
 
 async function verifyOne(apiKey: string): Promise<unknown> {
@@ -122,7 +124,7 @@ export async function runBalance(): Promise<BalanceSummary> {
       const verify = await verifyOne(key);
       return {
         scope,
-        apiKeyMasked: mask(key) ?? key,
+        apiKeyMasked: mask(key) ?? "(hidden)",
         verify,
         trial: extractTrial(verify),
       };

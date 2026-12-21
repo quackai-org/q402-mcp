@@ -16,6 +16,16 @@ export interface RemoteConsentRecord {
   issuedAt: string;
   /** Hash of the scoped user's identity; a record only validates for that user. */
   who?: string;
+  /**
+   * The exact canonical intent that was hashed (JSON). The host's approval
+   * page renders THIS, so the human approves every money field - not a
+   * summary written by the tool or the agent.
+   */
+  intent?: string;
+  /** Set by the host ONLY after the signed-in user approved on its own page. */
+  approvedAt?: string;
+  /** Where the user approves this request (host page). */
+  approvalUrl?: string;
 }
 
 /**
@@ -26,7 +36,14 @@ export interface RemoteConsentRecord {
  * same token from being used twice, even by two concurrent requests.
  */
 export interface RemoteConsentBackend {
-  put(token: string, record: RemoteConsentRecord, ttlSec: number): Promise<void>;
+  /**
+   * true = every preview must be approved by the signed-in user on the
+   * host's page (out of band) before a confirm can execute. The agent or the
+   * MCP client alone can then never complete a payment (remote default).
+   */
+  requireApproval?: boolean;
+  /** Store a new record; may return the URL where the user approves it. */
+  put(token: string, record: RemoteConsentRecord, ttlSec: number): Promise<void | { approvalUrl?: string }>;
   get(token: string): Promise<RemoteConsentRecord | null>;
   /** Atomically mark the token used. true = this call won; false = already used. */
   claim(token: string, ttlSec: number): Promise<boolean>;
@@ -36,10 +53,16 @@ export interface ScopeBackends {
   consent?: RemoteConsentBackend;
 }
 
+/** Per-request scratch space (never shared between requests). */
+export interface ScopeNotes {
+  approvalUrl?: string;
+}
+
 export interface RequestScopeData<C> {
   config: C;
   env: Readonly<Record<string, string | undefined>>;
   backends: ScopeBackends;
+  notes: ScopeNotes;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,4 +74,8 @@ export function isRemoteScope(): boolean {
 
 export function scopeBackends(): ScopeBackends | undefined {
   return scopeStore.getStore()?.backends;
+}
+
+export function scopeNotes(): ScopeNotes | undefined {
+  return scopeStore.getStore()?.notes;
 }

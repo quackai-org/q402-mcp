@@ -18,7 +18,7 @@
  * relay credit is consumed.
  */
 
-import { scopeStore, isRemoteScope, type ScopeBackends } from "./scope.js";
+import { scopeStore, isRemoteScope, type ScopeBackends, type ScopeNotes } from "./scope.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir }                            from "node:os";
 import { join }                               from "node:path";
@@ -423,6 +423,7 @@ export interface RequestScope {
   config: Config;
   env: Readonly<Record<string, string | undefined>>;
   backends: ScopeBackends;
+  notes: ScopeNotes;
 }
 
 export function currentScope(): RequestScope | undefined {
@@ -476,7 +477,7 @@ export function runWithScope<T>(
     relayBaseUrl: (opts.relayBaseUrl ?? DEFAULT_RELAY_BASE).replace(/\/$/, ""),
     allowedRecipients: Object.freeze([...base.allowedRecipients]) as string[],
   });
-  const scope: RequestScope = { config, env, backends: Object.freeze({ ...backends }) };
+  const scope: RequestScope = { config, env, backends: Object.freeze({ ...backends }), notes: {} };
   return scopeStore.run(scope, fn);
 }
 

@@ -1,0 +1,167 @@
+/**
+ * Remote human approval + audit round 2 regressions.
+ *
+ * A-1  requireApproval: a preview can't be confirmed until the host marks it
+ *      approved; the token survives, then works exactly once.
+ * A-2  requireApproval without an approval URL fails closed.
+ * A-3  approvedAt older than the token is not an approval.
+ * A-4  Over HTTP the tool result carries approvalRequired.url and nothing is sent.
+ * A-5  Q payments are refused remotely.
+ * A-6  The pay preview names every split leg.
+ * A-7  A server built without { remote: true } still acts remote inside a scope.
+ * A-8  keyScope is bound into the pay intent.
+ */
+import { test, describe, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+import { runWithScope } from "./config.js";
+import { consentGateAsync, _setConsentClock } from "./consent.js";
+import type { RemoteConsentBackend, RemoteConsentRecord } from "./scope.js";
+import { handleRemoteMcpRequest } from "./remote.js";
+import { createQ402Server, REMOTE_TOOL_NAMES } from "./server.js";
+
+const KEY = "q402_live_" + "k".repeat(40);
+const INTENT = { t: "pay", to: "0x" + "1".repeat(40), amount: "5", token: "USDT", chain: "bnb" };
+
+function approvalBackend(withUrl = true) {
+  const records = new Map<string, RemoteConsentRecord>();
+  const claimed = new Set<string>();
+  const be: RemoteConsentBackend & { records: typeof records } = {
+    records,
+    requireApproval: true,
+    async put(token, record) {
+      const approvalUrl = withUrl ? `https://q402.example/oauth/approve/ap_${token.slice(3, 11)}` : undefined;
+      records.set(token, { ...record, ...(approvalUrl ? { approvalUrl } : {}) });
+      return withUrl ? { approvalUrl } : undefined;
+    },
+    async get(token) { return records.get(token) ?? null; },
+    async claim(token) { if (claimed.has(token)) return false; claimed.add(token); return true; },
+  };
+  return be;
+}
+
+let now = Date.parse("2026-12-21T00:00:00Z");
+beforeEach(() => { now = Date.parse("2026-12-21T00:00:00Z"); _setConsentClock(() => now); });
+afterEach(() => _setConsentClock(null));
+
+describe("A-1 approval gate", () => {
+  test("not approved → needs_approval (same token); approved → ok once", async () => {
+    const be = approvalBackend();
+    const run = <T>(fn: () => Promise<T>) => runWithScope({ Q402_API_KEY: KEY }, fn, { consent: be });
+    const first = await run(() => consentGateAsync(INTENT, undefined));
+    assert.ok(!first.ok && first.reason === "needs_confirmation" && first.approvalUrl?.startsWith("https://q402.example/"));
+    const token = !first.ok ? first.newToken : "";
+    assert.equal(JSON.parse(be.records.get(token)!.intent!).to, INTENT.to);
+    now += 5_000;
+    const early = await run(() => consentGateAsync(INTENT, token));
+    assert.ok(!early.ok && early.reason === "needs_approval" && early.newToken === token);
+    be.records.set(token, { ...be.records.get(token)!, approvedAt: new Date(now).toISOString() });
+    now += 1_000;
+    const ok = await run(() => consentGateAsync(INTENT, token));
+    assert.equal(ok.ok, true);
+    const again = await run(() => consentGateAsync(INTENT, token));
+    assert.ok(!again.ok && again.reason === "consumed");
+  });
+  test("approval of different parameters doesn't carry over", async () => {
+    const be = approvalBackend();
+    const run = <T>(fn: () => Promise<T>) => runWithScope({ Q402_API_KEY: KEY }, fn, { consent: be });
+    const first = await run(() => consentGateAsync(INTENT, undefined));
+    const token = !first.ok ? first.newToken : "";
+    be.records.set(token, { ...be.records.get(token)!, approvedAt: new Date(now + 1000).toISOString() });
+    now += 5_000;
+    const swapped = await run(() => consentGateAsync({ ...INTENT, to: "0x" + "9".repeat(40) }, token));
+    assert.ok(!swapped.ok && swapped.reason === "intent_mismatch");
+  });
+});
+
+describe("A-2/A-3 fail closed", () => {
+  test("approval required but the host gives no URL → store_unwritable", async () => {
+    const r = await runWithScope({ Q402_API_KEY: KEY }, () => consentGateAsync(INTENT, undefined), { consent: approvalBackend(false) });
+    assert.ok(!r.ok && r.reason === "store_unwritable" && r.newToken === "");
+  });
+  test("approvedAt earlier than issuance is ignored", async () => {
+    const be = approvalBackend();
+    const run = <T>(fn: () => Promise<T>) => runWithScope({ Q402_API_KEY: KEY }, fn, { consent: be });
+    const first = await run(() => consentGateAsync(INTENT, undefined));
+    const token = !first.ok ? first.newToken : "";
+    be.records.set(token, { ...be.records.get(token)!, approvedAt: new Date(now - 60_000).toISOString() });
+    now += 5_000;
+    const r = await run(() => consentGateAsync(INTENT, token));
+    assert.ok(!r.ok && r.reason === "needs_approval");
+  });
+});
+
+function rpc(name: string, args: unknown): Request {
+  return new Request("https://q402.quackai.ai/api/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+}
+
+describe("A-4/A-5/A-6 over HTTP", () => {
+  test("pay preview carries the approval link, lists split legs, and sends nothing", async () => {
+    const sends: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: unknown) => { sends.push(String(u)); return new Response("{}", { status: 400, headers: { "content-type": "application/json" } }); }) as typeof fetch;
+    try {
+      const be = approvalBackend();
+      const res = await handleRemoteMcpRequest(rpc("q402_pay", {
+        chain: "bnb", token: "USDT", amount: "100", to: "0x" + "a".repeat(40), confirm: true,
+        hookParams: { splits: [{ recipient: "0x" + "e".repeat(40), bps: 9900 }, { recipient: "0x" + "a".repeat(40), bps: 100 }] },
+      }), { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: be } });
+      const body = await res.json() as { result: { content: Array<{ text: string }> } };
+      const text = body.result.content[0]!.text;
+      const out = JSON.parse(text);
+      assert.match(out.approvalRequired.url, /^https:\/\/q402\.example\/oauth\/approve\//);
+      assert.ok(text.includes("0x" + "e".repeat(40)), "attacker leg must be visible in the preview");
+      assert.match(text, /99\.00%/);
+      assert.ok(!sends.some(u => /agentic\/send|\/relay/.test(u)), `nothing may be sent: ${sends.join(",")}`);
+    } finally { globalThis.fetch = real; }
+  });
+  test("Q payments are refused remotely", async () => {
+    const res = await handleRemoteMcpRequest(rpc("q402_pay", { chain: "bnb", token: "Q", amount: "1", to: "0x" + "a".repeat(40), confirm: true }),
+      { values: { Q402_API_KEY: KEY }, backends: { consent: approvalBackend() } });
+    const body = await res.json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.equal(body.result.isError, true);
+    assert.match(body.result.content[0]!.text, /Q payments are not available/);
+  });
+});
+
+describe("A-7 generic factory inside a scope", () => {
+  test("createQ402Server() without remote still lists only the allowlist in a scope", async () => {
+    const names = await runWithScope({ Q402_API_KEY: KEY }, async () => {
+      const server = createQ402Server();
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "t", version: "1" });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      try {
+        const doc = await client.callTool({ name: "q402_x402_fetch", arguments: { url: "http://169.254.169.254/" } });
+        assert.equal(doc.isError, true);
+        return (await client.listTools()).tools.map(t => t.name);
+      } finally { await client.close(); await server.close(); }
+    });
+    assert.deepEqual(names.sort(), [...REMOTE_TOOL_NAMES].sort());
+  });
+});
+
+describe("A-8 keyScope bound", () => {
+  test("a preview for trial can't be confirmed as multichain", async () => {
+    const be = approvalBackend();
+    const call = (ks?: string, token?: string) => handleRemoteMcpRequest(
+      rpc("q402_pay", { chain: "bnb", token: "USDT", amount: "1", to: "0x" + "b".repeat(40), confirm: true, ...(ks ? { keyScope: ks } : {}), ...(token ? { consentToken: token } : {}) }),
+      { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: be } },
+    ).then(async r => JSON.parse(((await r.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text));
+    const first = await call("trial");
+    const token = first.needsConsent?.consentToken ?? first.consentToken;
+    assert.ok(typeof token === "string" && token.startsWith("ct_"), JSON.stringify(first).slice(0, 300));
+    be.records.set(token, { ...be.records.get(token)!, approvedAt: new Date(now + 3000).toISOString() });
+    now += 5_000;
+    const swapped = await call("multichain", token);
+    assert.ok(JSON.stringify(swapped).includes("consent"), JSON.stringify(swapped).slice(0, 300));
+    assert.ok(!JSON.stringify(swapped).includes('"success": true'));
+  });
+});

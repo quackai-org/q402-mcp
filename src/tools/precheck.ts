@@ -218,7 +218,7 @@ export function resetPrecheckState(): void {
 
 export function isPrecheckOptedOut(): boolean {
   // Remote users can't opt out (not in REMOTE_SCOPE_KEYS); stdio reads env as before.
-  return envValue(PRECHECK_OPT_OUT_ENV) === "1";
+  return (isRemoteScope() ? envValue(PRECHECK_OPT_OUT_ENV) : process.env[PRECHECK_OPT_OUT_ENV]) === "1";
 }
 
 /**
