@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
+import { CONFIG } from "./config.js";
 import { remoteTokenLifetime } from "./consent.js";
 import { isRemoteScope, scopeNotes, scopeStore } from "./scope.js";
 import { QUOTE_TOOL, QuoteInputSchema, runQuote } from "./tools/quote.js";
@@ -145,7 +146,7 @@ function tokenLifetimeText(s: string): string {
 /**
  * Some tools return plain text instead of going through jsonText. Make sure
  * the approval link still reaches the user, or the request could never be
- * approved (audit round 3).
+ * approved.
  */
 function withApprovalNote<T>(res: T): T {
   const url = scopeNotes()?.approvalUrl;
@@ -195,20 +196,20 @@ export const REMOTE_TOOL_NAMES: ReadonlySet<string> = new Set([
   // recurring_create / recurring_resume start future payouts with only confirm:true
   // (no preview -> consent token), so they stay local-only until they get the gate.
   // pause / skip_next stay local with resume (can't be undone remotely), and so
-  // does cancel: it can't be undone anywhere and has no consent gate (audit round 3).
+  // does cancel: it can't be undone anywhere and has no consent gate.
   "q402_recurring_list", "q402_recurring_fires",
   "q402_bridge_quote", "q402_bridge_send", "q402_bridge_history", "q402_bridge_gas_tank",
   "q402_oft_quote", "q402_oft_send", "q402_oft_history",
   "q402_yield_reserves", "q402_yield_positions", "q402_yield_deposit", "q402_yield_withdraw", "q402_yield_cancel",
   "q402_stake", "q402_unstake", "q402_stake_positions",
   // request_create publishes a payable invoice to any recipient without a
-  // consent gate (audit round 2, M2) -> local-only for now.
+  // consent gate -> local-only for now.
   "q402_request_status", "q402_request_pay",
   // escrow create/lock/release/dispute and redstone_trigger_create move or commit
-  // funds on confirm:true alone (audit 12-21, C1) -> local-only until gated.
+  // funds on confirm:true alone -> local-only until gated.
   // refund only returns funds to the buyer after the timeout.
   "q402_escrow_status", "q402_escrow_refund",
-  // redstone_trigger_cancel is permanent and ungated -> local-only (audit round 3).
+  // redstone_trigger_cancel is permanent and ungated -> local-only.
   "q402_redstone_feeds", "q402_redstone_trigger_list",
 ]);
 
@@ -248,7 +249,7 @@ export interface CreateServerOptions {
  */
 export function createQ402Server(opts: CreateServerOptions = {}): Server {
   // Fail safe: a server built without { remote: true } but used inside a user
-  // scope still behaves as remote (audit round 2, M3).
+  // scope still behaves as remote.
   const isRemote = () => opts.remote === true || isRemoteScope();
   const server = new Server(
     { name: PACKAGE_NAME, version: PACKAGE_VERSION },
@@ -349,7 +350,7 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async req => {
     // Each call gets its own notes: calls batched into one HTTP request run
-    // side by side in one scope and must not swap approval links (audit round 3).
+    // side by side in one scope and must not swap approval links.
     const run = async () => withApprovalNote(await routeCall(req.params.name, req.params.arguments));
     const scope = scopeStore.getStore();
     return scope ? scopeStore.run({ ...scope, notes: {} }, run) : run();
@@ -357,7 +358,7 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
 
   async function routeCall(name: string, args: Record<string, unknown> | undefined) {
     if (opts.remote === true && !isRemoteScope()) {
-      // Never fall back to the host's own config / file stores (audit H1).
+      // Never fall back to the host's own config / file stores.
       return { isError: true, content: [jsonText({ error: "remote call without a user scope", tool: name })] };
     }
     if (isRemote() && !REMOTE_TOOL_NAMES.has(name)) {
@@ -367,10 +368,16 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
       };
     }
     // Remote: walletId is shown on the approval page, so it must be a plain
-    // address, never free text (audit round 3).
+    // address, never free text.
     const wid = (args as { walletId?: unknown } | undefined)?.walletId;
     if (isRemote() && wid !== undefined && wid !== "" && (typeof wid !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(wid))) {
       return { isError: true, content: [jsonText({ error: "walletId must be a 0x wallet address", tool: name })] };
+    }
+    // Name the paying wallet when the caller didn't: the approval page then
+    // shows its address, and the payment keeps using that wallet even if the
+    // account's default changes before it runs.
+    if (isRemote() && REMOTE_APPROVAL_TOOLS.has(name) && !wid && CONFIG.walletId) {
+      args = { ...args, walletId: CONFIG.walletId };
     }
     try {
       switch (name) {

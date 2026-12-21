@@ -94,7 +94,7 @@ describe("S-5: scoped CONFIG is read-only", () => {
   });
 });
 
-describe("S-6 (audit M1): only allowlisted user values reach a scope", () => {
+describe("S-6: only allowlisted user values reach a scope", () => {
   test("private keys, relay URL and unknown keys are dropped", () => {
     const pk = "0x" + "1".repeat(64);
     runWithScope({
@@ -121,7 +121,7 @@ describe("S-6 (audit M1): only allowlisted user values reach a scope", () => {
   });
 });
 
-describe("S-7 (audit L2): scoped config is deeply read-only", () => {
+describe("S-7: scoped config is deeply read-only", () => {
   test("allowedRecipients can't be mutated", () => {
     runWithScope({ Q402_MULTICHAIN_API_KEY: KEY_A, Q402_ALLOWED_RECIPIENTS: "0x" + "2".repeat(40) }, () => {
       assert.throws(() => (CONFIG.allowedRecipients as string[]).push("0x" + "3".repeat(40)));
@@ -130,7 +130,7 @@ describe("S-7 (audit L2): scoped config is deeply read-only", () => {
   });
 });
 
-describe("S-8 (audit M2): no shared precheck cache across remote users", () => {
+describe("S-8: no shared precheck cache across remote users", () => {
   test("a verdict cached in one scope is invisible in another", () => {
     const addr = "0x" + "4".repeat(40);
     const verdict = { risk: "low", flags: [], checkedAt: new Date().toISOString(), source: "test" } as never;

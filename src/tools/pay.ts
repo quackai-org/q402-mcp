@@ -119,7 +119,7 @@ export const PayInputSchema = z.object({
     ),
   hookParams: z
     .object({
-      // Same shapes the server accepts, so nothing else can reach the approval page (audit round 3).
+      // Same shapes the server accepts, so nothing else can reach the approval page.
       recipientAgentId: z
         .string()
         .regex(/^(?:[A-Za-z0-9-]{1,32}:){0,3}\d{1,78}$/, "recipientAgentId must be an ERC-8004 agent id like 12345, bsc:12345 or eip155:56:12345")
@@ -200,6 +200,11 @@ export interface PaySummary {
     addressShort: string;
   };
   /**
+   * Set when Q402 didn't answer in time: the payment may have gone through.
+   * The AI must check before preparing it again.
+   */
+  outcomeUnknown?: string;
+  /**
    * Live payments only - heads-up the AI should forward to the user
    * proactively. Currently used to flag the EIP-7702 delegation side-effect
    * after the first payment on a chain ("your wallet now shows 'Smart
@@ -232,9 +237,15 @@ function logPayGuardBlock(guard: string, reason: string): void {
   process.stderr.write(`[q402-mcp] pay guard blocked (${guard}): ${reason}\n`);
 }
 
+/** Shared by q402_pay and q402_batch_pay. */
+export const outcomeUnknown = (dedupeMinutes: number): string =>
+  "Q402 didn't answer in time, so this may or may not have been paid. Don't call it failed and don't prepare it again yet. " +
+  "Check the Agent Wallet's activity first (q402_agent_spend_report, or the Q402 dashboard). " +
+  `For ${dedupeMinutes} minutes an identical payment returns the first one instead of paying twice.`;
+
 export async function runPay(input: PayInput): Promise<PaySummary> {
   if (isRemoteScope() && input.token === "Q") {
-    // Q has no USD per-call cap and is exempt from dashboard caps (audit round 2, H2).
+    // Q has no USD per-call cap and is exempt from dashboard caps.
     throw new Error("Q payments are not available on the remote Q402 server. Use the local MCP for Q.");
   }
   const chain = getChain(input.chain);
@@ -449,7 +460,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
     wm: effectiveMode,
     wid: (input.walletId ?? "").toLowerCase(),
     // Bind the requested key scope: trial vs multichain bills differently and
-    // can fund from a different default wallet (audit round 2, M1).
+    // can fund from a different default wallet.
     ks: input.keyScope ?? "auto",
     ...(input.hookParams?.splits
       ? { splits: input.hookParams.splits.map((s) => ({ r: s.recipient.toLowerCase(), bps: s.bps })) }
@@ -467,7 +478,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
   const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {
     // Every leg is spelled out: a summary that hides where the money goes
-    // would let a manipulated call send 99% elsewhere (audit round 2, H1).
+    // would leave the user approving less than they see.
     const splitNote = input.hookParams?.splits
       ? ` - SPLIT ${input.hookParams.splits.length} ways (funds go to these recipients, not ${input.to}): ` +
         input.hookParams.splits
@@ -627,6 +638,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
           `error=${e instanceof Error ? e.message : String(e)}`,
         ],
         senderWallet,
+        outcomeUnknown: outcomeUnknown(30),
       };
     }
 

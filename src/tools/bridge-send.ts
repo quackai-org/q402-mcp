@@ -198,11 +198,22 @@ export async function runBridgeSend(input: z.infer<typeof BridgeSendInputSchema>
   // execute, so the previewed bridge is provably the one that fires. (walletId
   // is excluded so picking a wallet after the preview doesn't void consent.)
   // Remote: same per-call cap as q402_pay (USDC = USD), since there is no
-  // local config the user could have raised (audit round 3).
+  // local config the user could have raised.
   const usdc = sixDec(input.amount);
   if (isRemoteScope() && Number(usdc) > CONFIG.maxAmountPerCallUsd) {
     return {
       content: [{ type: "text" as const, text: `Refused: ${usdc} USDC is over the per-call cap of $${CONFIG.maxAmountPerCallUsd}. Split it into smaller bridges.` }],
+      isError: true,
+    };
+  }
+  // Remote: the fee is quoted again when the bridge runs, so the user approves
+  // the most it can cost, not only the amount.
+  if (isRemoteScope() && !input.maxFeeRaw) {
+    return {
+      content: [{
+        type: "text" as const,
+        text: "Set maxFeeRaw first: the highest fee the user agrees to, shown on the approval page. Call q402_bridge_quote for the current fee, then pass its raw value plus 10% as maxFeeRaw (raw 18-decimal units of the feeToken you choose) and call this again.",
+      }],
       isError: true,
     };
   }

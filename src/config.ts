@@ -438,7 +438,7 @@ export { isRemoteScope };
  * local file stores are switched off, and consent uses `backends.consent`.
  */
 /**
- * The ONLY user values a remote scope accepts (audit M1). Private keys,
+ * The ONLY user values a remote scope accepts. Private keys,
  * relay URLs, travel and GIWA settings are dropped: a remote user can't make
  * the server sign with a key or call a host of their choosing.
  */

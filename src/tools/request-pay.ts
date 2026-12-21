@@ -57,7 +57,8 @@ interface PublicRequest {
 
 export interface RequestPayResult {
   ok: boolean;
-  status: "paid" | "failed" | "not_payable" | "sandbox" | "needs_consent";
+  /** unconfirmed = it may have been paid: check q402_request_status before trying again. */
+  status: "paid" | "failed" | "unconfirmed" | "not_payable" | "sandbox" | "needs_consent";
   requestId: string;
   txHash: string | null;
   receiptId: string | null;
@@ -188,7 +189,7 @@ export async function runRequestPay(input: RequestPayInput): Promise<RequestPayR
         payerApiKey: resolved.apiKey,
         ...(walletId ? { walletId } : {}),
         // The server settles only if the stored request still has the terms
-        // the user approved (audit round 2, L1).
+        // the user approved.
         expect: terms,
       }),
       signal: AbortSignal.timeout(60_000),
@@ -199,13 +200,17 @@ export async function runRequestPay(input: RequestPayInput): Promise<RequestPayR
       receiptId?: string;
       error?: string;
       message?: string;
+      code?: string;
     };
+    if (data.code === "PAYMENT_UNCONFIRMED" || (res.status >= 500 && !data.error)) {
+      return { ok: false, status: "unconfirmed", requestId: req.id, txHash: null, receiptId: null, ...terms, error: "OUTCOME_UNKNOWN", message: data.error ?? `Q402 didn't answer in time (HTTP ${res.status}), so this may or may not have been paid. Check q402_request_status before trying again.` };
+    }
     if (!res.ok || !data.txHash) {
       return { ok: false, status: "failed", requestId: req.id, txHash: null, receiptId: null, ...terms, error: data.error ?? `HTTP_${res.status}`, message: data.message ?? data.error ?? `Settlement failed (HTTP ${res.status}).` };
     }
     return { ok: true, status: "paid", requestId: req.id, txHash: data.txHash, receiptId: data.receiptId ?? null, ...terms };
   } catch (e) {
-    return { ok: false, status: "failed", requestId: req.id, txHash: null, receiptId: null, ...terms, error: "NETWORK_ERROR", message: e instanceof Error ? e.message : String(e) };
+    return { ok: false, status: "unconfirmed", requestId: req.id, txHash: null, receiptId: null, ...terms, error: "OUTCOME_UNKNOWN", message: `Q402 didn't answer in time (${e instanceof Error ? e.message : String(e)}), so this may or may not have been paid. Check q402_request_status before trying again. Paying it again from the same wallet returns the first payment.` };
   }
 }
 

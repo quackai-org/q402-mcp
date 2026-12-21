@@ -235,8 +235,7 @@ const TOKEN_SHAPE = /^ct_(?:[0-9a-f]{16}|[0-9a-f]{32})$/;
  * For tools whose `confirm` flag is optional. The token is only checked, and
  * spent, once confirm === true. Called without confirm, a token from an
  * earlier preview is handed back untouched, so the agent can re-call with
- * confirm:true instead of the user having to approve the same action again
- * (audit round 2, L4). Anything that isn't our own token shape is never echoed:
+ * confirm:true instead of the user having to approve the same action again. Anything that isn't our own token shape is never echoed:
  * it gets a fresh preview instead.
  */
 export async function consentGateConfirmed(
@@ -278,7 +277,7 @@ export function _setConsentClock(fn: (() => number) | null): void {
   _nowFn = fn ?? (() => Date.now());
 }
 
-/** Human approval is on unless the host explicitly turns it off (audit round 3). */
+/** Human approval is on unless the host explicitly turns it off. */
 function approvalOn(be: { requireApproval?: boolean }): boolean {
   return be.requireApproval !== false;
 }
@@ -356,7 +355,7 @@ export async function consentGateAsync(
   };
   try {
     if (provided === undefined) return await fresh("needs_confirmation");
-    // Attacker-controlled string: never hand anything but our own format to the backend (L1).
+    // Only our own token format reaches the backend.
     if (typeof provided !== "string" || !/^ct_[0-9a-f]{32}$/.test(provided)) return await fresh("unknown");
     const record = await be.get(provided);
     if (!record || typeof record !== "object") return await fresh("unknown");
