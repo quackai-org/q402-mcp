@@ -151,3 +151,44 @@ describe("R-8: no local files in a remote scope", () => {
     }
   });
 });
+
+describe("R-9 (audit M3): malformed records fail closed", () => {
+  test("an unparseable issuedAt never passes", async () => {
+    const be = memoryBackend();
+    const first = await inScope(be, () => consentGateAsync(INTENT, undefined));
+    const token = !first.ok ? first.newToken : "";
+    const rec = be.records.get(token)!;
+    be.records.set(token, { ...rec, issuedAt: "not-a-date" });
+    now += 5_000;
+    const r = await inScope(be, () => consentGateAsync(INTENT, token));
+    assert.equal(r.ok, false);
+  });
+});
+
+describe("R-10 (audit L1): token format checked before the backend", () => {
+  test("odd tokens are unknown and never reach get()", async () => {
+    const be = memoryBackend();
+    let gets = 0;
+    const orig = be.get.bind(be);
+    be.get = async (t: string) => { gets++; return orig(t); };
+    for (const t of ["../x", "ct_" + "z".repeat(32), "ct_" + "0".repeat(31), "x".repeat(5000)]) {
+      const r = await inScope(be, () => consentGateAsync(INTENT, t));
+      assert.ok(!r.ok && r.reason === "unknown");
+    }
+    assert.equal(gets, 0);
+  });
+});
+
+describe("R-11 (audit L1): a record only validates for the user it was issued to", () => {
+  test("same backend, different user = unknown", async () => {
+    const be = memoryBackend();
+    const first = await runWithScope({ Q402_MULTICHAIN_API_KEY: KEY }, () => consentGateAsync(INTENT, undefined), { consent: be });
+    const token = !first.ok ? first.newToken : "";
+    now += 5_000;
+    const other = "q402_live_" + "9".repeat(40);
+    const r = await runWithScope({ Q402_MULTICHAIN_API_KEY: other }, () => consentGateAsync(INTENT, token), { consent: be });
+    assert.ok(!r.ok && r.reason === "unknown");
+    const mine = await runWithScope({ Q402_MULTICHAIN_API_KEY: KEY }, () => consentGateAsync(INTENT, token), { consent: be });
+    assert.equal(mine.ok, true);
+  });
+});

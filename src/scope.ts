@@ -14,6 +14,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export interface RemoteConsentRecord {
   intentHash: string;
   issuedAt: string;
+  /** Hash of the scoped user's identity; a record only validates for that user. */
+  who?: string;
 }
 
 /**

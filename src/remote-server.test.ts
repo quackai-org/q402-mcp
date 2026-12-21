@@ -52,9 +52,10 @@ describe("M-1/M-2/M-4: tool lists", () => {
 
 describe("M-3: hidden tools refused", () => {
   test("calling q402_doctor remotely returns an error, not a result", async () => {
-    const rem = await connect(true);
-    const r = await rem.client.callTool({ name: "q402_doctor", arguments: {} });
-    await rem.close();
+    const r = await runWithScope({ Q402_MULTICHAIN_API_KEY: "q402_live_" + "e".repeat(40) }, async () => {
+      const rem = await connect(true);
+      try { return await rem.client.callTool({ name: "q402_doctor", arguments: {} }); } finally { await rem.close(); }
+    });
     assert.equal(r.isError, true);
     const text = (r.content as Array<{ text: string }>)[0]!.text;
     assert.match(text, /not available on the remote Q402 server/);
@@ -70,5 +71,31 @@ describe("M-5: scoped call", () => {
       } finally { await rem.close(); }
     });
     assert.notEqual(out.isError, true, JSON.stringify(out.content).slice(0, 300));
+  });
+});
+
+describe("M-6 (audit H1): no scope = no tool call", () => {
+  test("an allowlisted tool called outside runWithScope is refused, never run on the host config", async () => {
+    const rem = await connect(true);
+    const r = await rem.client.callTool({ name: "q402_quote", arguments: { chain: "bnb", token: "USDT", amount: "1" } });
+    await rem.close();
+    assert.equal(r.isError, true);
+    assert.match((r.content as Array<{ text: string }>)[0]!.text, /without a user scope/);
+  });
+});
+
+describe("M-7 (audit C1): tools that move funds without the consent gate are local-only", () => {
+  const UNGATED = [
+    "q402_escrow_create", "q402_escrow_lock", "q402_escrow_release", "q402_escrow_dispute",
+    "q402_recurring_create", "q402_recurring_resume", "q402_redstone_trigger_create",
+  ];
+  test("not listed and refused remotely", async () => {
+    for (const n of UNGATED) assert.ok(!REMOTE_TOOL_NAMES.has(n), n);
+    const r = await runWithScope({ Q402_MULTICHAIN_API_KEY: "q402_live_" + "f".repeat(40) }, async () => {
+      const rem = await connect(true);
+      try { return await rem.client.callTool({ name: "q402_escrow_lock", arguments: { escrowId: "esc_1", confirm: true } }); } finally { await rem.close(); }
+    });
+    assert.equal(r.isError, true);
+    assert.match((r.content as Array<{ text: string }>)[0]!.text, /not available on the remote/);
   });
 });

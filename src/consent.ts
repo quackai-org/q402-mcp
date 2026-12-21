@@ -44,7 +44,16 @@ import {
   CONSENT_TTL_MS,
   CONSENT_MIN_AGE_MS,
 } from "./consent-store.js";
-import { isRemoteScope, scopeBackends } from "./scope.js";
+import { isRemoteScope, scopeBackends, scopeStore } from "./scope.js";
+
+/** Stable, non-secret identity of the scoped user: hash of their API keys. */
+function scopeIdentity(): string {
+  const env = scopeStore.getStore()?.env ?? {};
+  const ids = ["Q402_MULTICHAIN_API_KEY", "Q402_TRIAL_API_KEY", "Q402_API_KEY"]
+    .map(k => (typeof env[k] === "string" ? `${k}=${env[k]}` : ""))
+    .join("|");
+  return sha256(toUtf8Bytes("q402-consent-who|" + ids));
+}
 
 /** Recursively key-sorted JSON so field/object order never changes the hash. */
 export function canonicalIntent(intent: unknown): string {
@@ -216,7 +225,7 @@ async function issueRemoteToken(intentHash: string): Promise<string> {
   const be = scopeBackends()?.consent;
   if (!be) throw new Error("remote consent backend missing");
   const token = "ct_" + randomBytes(16).toString("hex");
-  await be.put(token, { intentHash, issuedAt: new Date(_nowFn()).toISOString() }, REMOTE_RECORD_TTL_SEC);
+  await be.put(token, { intentHash, issuedAt: new Date(_nowFn()).toISOString(), who: scopeIdentity() }, REMOTE_RECORD_TTL_SEC);
   return token;
 }
 
@@ -246,11 +255,18 @@ export async function consentGateAsync(
   };
   try {
     if (provided === undefined) return await fresh("needs_confirmation");
+    // Attacker-controlled string: never hand anything but our own format to the backend (L1).
+    if (typeof provided !== "string" || !/^ct_[0-9a-f]{32}$/.test(provided)) return await fresh("unknown");
     const record = await be.get(provided);
-    if (!record) return await fresh("unknown");
-    if (record.intentHash !== intentHash) return await fresh("intent_mismatch");
+    if (!record || typeof record !== "object") return await fresh("unknown");
+    // Bound to the user it was issued for (defence in depth on top of host namespacing).
+    if (record.who !== scopeIdentity()) return await fresh("unknown");
+    if (typeof record.intentHash !== "string" || record.intentHash !== intentHash) return await fresh("intent_mismatch");
     const now = _nowFn();
-    const ageMs = now - new Date(record.issuedAt).getTime();
+    const issuedMs = typeof record.issuedAt === "string" ? Date.parse(record.issuedAt) : NaN;
+    const ageMs = now - issuedMs;
+    // Fail closed on a malformed timestamp: NaN would pass both timing gates (M3).
+    if (!Number.isFinite(ageMs) || ageMs < 0) return await fresh("expired");
     if (ageMs > CONSENT_TTL_MS) return await fresh("expired");
     if (!_timingBypass && ageMs < CONSENT_MIN_AGE_MS) {
       await be.claim(provided, REMOTE_CLAIM_TTL_SEC); // burn it: can't be replayed later
