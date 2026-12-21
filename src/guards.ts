@@ -8,12 +8,12 @@
  *   - consent re-export (thin pass-through to consent.ts)
  */
 
-import { ENV } from "./config.js";
+import { envValue } from "./config.js";
 export { consentGate } from "./consent.js";
 
 // Read env dynamically so test overrides to process.env are respected.
 function dynEnv(key: string): string | undefined {
-  return process.env[key] ?? (ENV as Record<string, string | undefined>)[key];
+  return envValue(key);
 }
 
 export function maxAmountGuard(amount: string, cap: number): void {
