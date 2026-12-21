@@ -117,7 +117,7 @@ export async function runEscrowCreate(input: EscrowCreateInput) {
 }
 
 // -- escrow_status --------------------------------------------------------------
-export const EscrowStatusInputSchema = z.object({ escrowId: z.string() });
+export const EscrowStatusInputSchema = z.object({ escrowId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "invalid escrowId") });
 export type EscrowStatusInput = z.infer<typeof EscrowStatusInputSchema>;
 export async function runEscrowStatus(input: EscrowStatusInput) {
   const rec = await getEscrow(input.escrowId);
@@ -125,7 +125,7 @@ export async function runEscrowStatus(input: EscrowStatusInput) {
 }
 
 // -- escrow_lock (gasless EIP-7702) --------------------------------------------
-export const EscrowLockInputSchema = z.object({ escrowId: z.string(), confirm: z.literal(true) });
+export const EscrowLockInputSchema = z.object({ escrowId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "invalid escrowId"), confirm: z.literal(true) });
 export type EscrowLockInput = z.infer<typeof EscrowLockInputSchema>;
 export async function runEscrowLock(input: EscrowLockInput) {
   const rec = await getEscrow(input.escrowId);
@@ -187,7 +187,7 @@ async function signVaultAction(id: string, types: Record<string, unknown>, buyer
   return { sig, nonce, deadline, rec, w };
 }
 
-export const EscrowReleaseInputSchema = z.object({ escrowId: z.string(), confirm: z.literal(true) });
+export const EscrowReleaseInputSchema = z.object({ escrowId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "invalid escrowId"), confirm: z.literal(true) });
 export type EscrowReleaseInput = z.infer<typeof EscrowReleaseInputSchema>;
 export async function runEscrowRelease(input: EscrowReleaseInput) {
   // buyerSigned=true -> signer() picks the buyer's key (or throws if none matches).
@@ -201,7 +201,7 @@ export async function runEscrowRelease(input: EscrowReleaseInput) {
   return { status: j.status, txHash: j.txHash, explorer: j.explorer };
 }
 
-export const EscrowDisputeInputSchema = z.object({ escrowId: z.string(), confirm: z.literal(true) });
+export const EscrowDisputeInputSchema = z.object({ escrowId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "invalid escrowId"), confirm: z.literal(true) });
 export type EscrowDisputeInput = z.infer<typeof EscrowDisputeInputSchema>;
 export async function runEscrowDispute(input: EscrowDisputeInput) {
   // buyerSigned=false -> dispute can be signed by either party (buyer or seller);
@@ -217,7 +217,7 @@ export async function runEscrowDispute(input: EscrowDisputeInput) {
 }
 
 // -- escrow_refund (permissionless after the deadline) -------------------------
-export const EscrowRefundInputSchema = z.object({ escrowId: z.string(), confirm: z.literal(true) });
+export const EscrowRefundInputSchema = z.object({ escrowId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "invalid escrowId"), confirm: z.literal(true) });
 export type EscrowRefundInput = z.infer<typeof EscrowRefundInputSchema>;
 export async function runEscrowRefund(input: EscrowRefundInput) {
   const r = await fetch(`${base()}/escrow/${encodeURIComponent(input.escrowId)}/refund`, {

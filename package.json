@@ -51,7 +51,7 @@
     "lint": "tsc --noEmit",
     "prepublishOnly": "npm run lint && npm run build",
     "start": "node dist/index.js",
-    "test": "tsup --config tsup.test.config.ts && node scripts/fix-test-imports.cjs && node --import ./scripts/test-setup.mjs --test dist-test/config.test.js dist-test/config-scope.test.js dist-test/consent-remote.test.js dist-test/remote-server.test.js dist-test/remote-http.test.js dist-test/travala/travala.test.js dist-test/travala/live-adapter.test.js dist-test/sandbox-receipt.test.js dist-test/tools/x402-fetch.test.js dist-test/tools/governance-analyze.test.js dist-test/tools/guards.test.js dist-test/tools/delegation-selfheal.test.js dist-test/tools/precheck.test.js dist-test/tools/doctor.test.js dist-test/tools/yield-cancel.test.js dist-test/tools/token-tools.test.js dist-test/tools/receipt-pq.test.js"
+    "test": "tsup --config tsup.test.config.ts && node scripts/fix-test-imports.cjs && node --import ./scripts/test-setup.mjs --test dist-test/config.test.js dist-test/config-scope.test.js dist-test/consent-remote.test.js dist-test/remote-server.test.js dist-test/remote-http.test.js dist-test/remote-approval.test.js dist-test/travala/travala.test.js dist-test/travala/live-adapter.test.js dist-test/sandbox-receipt.test.js dist-test/tools/x402-fetch.test.js dist-test/tools/governance-analyze.test.js dist-test/tools/guards.test.js dist-test/tools/delegation-selfheal.test.js dist-test/tools/precheck.test.js dist-test/tools/doctor.test.js dist-test/tools/yield-cancel.test.js dist-test/tools/token-tools.test.js dist-test/tools/receipt-pq.test.js"
   },
   "dependencies": {
     "@ammora-protocol/sdk": "0.3.8",

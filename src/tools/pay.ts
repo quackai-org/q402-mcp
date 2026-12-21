@@ -30,6 +30,7 @@ import {
 import { Q402NodeClient, sandboxPay, type PayResult } from "../client.js";
 import { maxAmountGuard, recipientGuard } from "../guards.js";
 import { consentGateAsync } from "../consent.js";
+import { isRemoteScope } from "../scope.js";
 import { runPrecheck, makeX402TrustCheckFn, shouldRunPrecheck, type PrecheckResult } from "./precheck.js";
 
 /** Which wallet the agent should spend from. */
@@ -222,6 +223,10 @@ function logPayGuardBlock(guard: string, reason: string): void {
 }
 
 export async function runPay(input: PayInput): Promise<PaySummary> {
+  if (isRemoteScope() && input.token === "Q") {
+    // Q has no USD per-call cap and is exempt from dashboard caps (audit round 2, H2).
+    throw new Error("Q payments are not available on the remote Q402 server. Use the local MCP for Q.");
+  }
   const chain = getChain(input.chain);
   // Surface the chain-level token gate (per-chain supportedTokens) early.
   tokenFor(chain, input.token);
@@ -433,6 +438,9 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
     // wallet, so a different walletMode/walletId needs a fresh preview.
     wm: effectiveMode,
     wid: (input.walletId ?? "").toLowerCase(),
+    // Bind the requested key scope: trial vs multichain bills differently and
+    // can fund from a different default wallet (audit round 2, M1).
+    ks: input.keyScope ?? "auto",
     ...(input.hookParams?.splits
       ? { splits: input.hookParams.splits.map((s) => ({ r: s.recipient.toLowerCase(), bps: s.bps })) }
       : {}),
@@ -448,9 +456,19 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
   };
   const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {
+    // Every leg is spelled out: a summary that hides where the money goes
+    // would let a manipulated call send 99% elsewhere (audit round 2, H1).
     const splitNote = input.hookParams?.splits
-      ? ` - split ${input.hookParams.splits.length} ways; funds go to the split recipients, not ${input.to}`
+      ? ` - SPLIT ${input.hookParams.splits.length} ways (funds go to these recipients, not ${input.to}): ` +
+        input.hookParams.splits
+          .map((s) => `${s.recipient} ${(s.bps / 100).toFixed(2)}% (${((Number(input.amount) * s.bps) / 10000).toFixed(6)} ${input.token})`)
+          .join("; ")
       : "";
+    const condNote = input.hookParams?.condition
+      ? ` - only if ${input.hookParams.condition.kind} ${input.hookParams.condition.op} ${input.hookParams.condition.value}`
+      : "";
+    const agentNote = input.hookParams?.recipientAgentId ? ` - recipient agent ${input.hookParams.recipientAgentId}` : "";
+    const walletNote = input.walletId ? ` from Agent Wallet ${input.walletId}` : "";
     const fromNote = senderWallet ? ` from ${senderWallet.addressShort}` : "";
     const railNote = input.rail === "x402" ? " via the x402 (EIP-3009) rail" : "";
     return {
@@ -460,7 +478,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
       needsConsent: {
         status: "needs_confirmation",
         preview:
-          `Send ${input.amount} ${input.token} to ${input.to} on ${chain.key}${railNote}${fromNote}${splitNote}. ` +
+          `Send ${input.amount} ${input.token} to ${input.to} on ${chain.key}${railNote}${fromNote}${walletNote}${splitNote}${condNote}${agentNote}. ` +
           `Present this quote to the user and wait for their explicit approval in a separate ` +
           `message, then re-call q402_pay with the same args plus ` +
           `consentToken="${consent.newToken}". Token is single-use, expires in ~120s.`,

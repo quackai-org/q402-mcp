@@ -57,6 +57,7 @@ import {
 } from "../client.js";
 import type { AvailableWallet, WalletModeRequest } from "./pay.js";
 import { consentGateAsync } from "../consent.js";
+import { isRemoteScope } from "../scope.js";
 
 const RECIPIENT_LIMIT_TRIAL = 5;
 const RECIPIENT_LIMIT_PAID  = 20;
@@ -256,6 +257,9 @@ function recipientAllowlistGuardBatch(
 }
 
 export async function runBatchPay(input: BatchPayInput): Promise<BatchPaySummary> {
+  if (isRemoteScope() && input.token === "Q") {
+    throw new Error("Q payments are not available on the remote Q402 server. Use the local MCP for Q.");
+  }
   const chain = getChain(input.chain);
 
   // Token / chain compatibility once for the whole batch (same token
@@ -299,6 +303,7 @@ export async function runBatchPay(input: BatchPayInput): Promise<BatchPaySummary
     // Bind the funding source too (see q402_pay).
     wm: input.walletMode ?? "",
     wid: (input.walletId ?? "").toLowerCase(),
+    ks: input.keyScope ?? "auto",
   };
   const consent = await consentGateAsync(consentIntent, input.consentToken);
   if (!consent.ok) {

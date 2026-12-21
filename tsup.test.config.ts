@@ -7,6 +7,7 @@ export default defineConfig({
     "src/consent-remote.test.ts",
     "src/remote-server.test.ts",
     "src/remote-http.test.ts",
+    "src/remote-approval.test.ts",
     "src/travala/travala.test.ts",
     "src/travala/live-adapter.test.ts",
     "src/sandbox-receipt.test.ts",
