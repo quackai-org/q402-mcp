@@ -26,7 +26,7 @@
 
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
-import { consentGateAsync } from "../consent.js";
+import { consentGateConfirmed } from "../consent.js";
 
 export const BridgeSendInputSchema = z.object({
   src: z.enum(["eth", "avax", "arbitrum"]).describe("Source chain"),
@@ -199,7 +199,7 @@ export async function runBridgeSend(input: z.infer<typeof BridgeSendInputSchema>
     // Bind the funding wallet too (see q402_pay).
     wid: (input.walletId ?? "").toLowerCase(),
   };
-  const consent = await consentGateAsync(consentIntent, input.consentToken);
+  const consent = await consentGateConfirmed(consentIntent, input.consentToken, input.confirm);
   const previewToken = consent.ok ? "" : consent.newToken;
   if (input.confirm !== true || !consent.ok) {
     const walletDesc =

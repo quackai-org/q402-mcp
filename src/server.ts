@@ -130,6 +130,27 @@ import {
   runGovernanceAnalyze,
 } from "./tools/governance-analyze.js";
 
+const APPROVAL_NEXT_STEP =
+  "Nothing was sent. Ask the user to open this Q402 link, check every recipient and amount, and press Approve. " +
+  "Then call the same tool again with the same arguments and the consentToken. Do not approve it yourself.";
+
+/**
+ * Some tools return plain text instead of going through jsonText. Make sure
+ * the approval link still reaches the user, or the request could never be
+ * approved (audit round 3).
+ */
+function withApprovalNote<T>(res: T): T {
+  const url = scopeNotes()?.approvalUrl;
+  const content = (res as { content?: unknown })?.content;
+  if (!url || !Array.isArray(content)) return res;
+  const shown = content.some(
+    c => !!c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" && (c as { text: string }).text.includes(url),
+  );
+  if (shown) return res;
+  const note = { type: "text" as const, text: JSON.stringify({ approvalRequired: { url, nextStep: APPROVAL_NEXT_STEP } }, null, 2) };
+  return { ...(res as object), content: [note, ...content] } as T;
+}
+
 function jsonText(value: unknown): { type: "text"; text: string } {
   // Remote: when a preview needs the user's approval on the Q402 page, put the
   // link and the next step at the top of whatever the tool returned.
@@ -138,9 +159,7 @@ function jsonText(value: unknown): { type: "text"; text: string } {
     value = {
       approvalRequired: {
         url,
-        nextStep:
-          "Nothing was sent. Ask the user to open this Q402 link, check every recipient and amount, and press Approve. " +
-          "Then call the same tool again with the same arguments and the consentToken. Do not approve it yourself.",
+        nextStep: APPROVAL_NEXT_STEP,
       },
       ...(value as Record<string, unknown>),
     };
@@ -176,6 +195,27 @@ export const REMOTE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "q402_escrow_status", "q402_escrow_refund",
   "q402_redstone_feeds", "q402_redstone_trigger_list", "q402_redstone_trigger_cancel",
 ]);
+
+/** Remote tools that go through the consent gate (and so the approval page). */
+const REMOTE_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
+  "q402_pay", "q402_batch_pay", "q402_request_pay", "q402_bridge_send", "q402_oft_send",
+  "q402_yield_deposit", "q402_yield_withdraw", "q402_yield_cancel", "q402_stake", "q402_unstake",
+]);
+
+/**
+ * Remote listing: the shared descriptions are written for the local install
+ * (env vars, local keys). Say up front how the remote server differs so the
+ * model doesn't send the user off to edit config files.
+ */
+function remoteToolView<T extends { name: string; description?: string }>(t: T): T {
+  const lead =
+    "[Remote Q402] Runs on Q402's server for the signed-in account and its Agent Wallet (server-signed, no local key). " +
+    "Setup is already done: ignore any text below about environment variables, Q402_PRIVATE_KEY or installing. " +
+    (REMOTE_APPROVAL_TOOLS.has(t.name)
+      ? "Moving funds also needs the user to press Approve on the q402.quackai.ai page linked in the result (approvalRequired.url). "
+      : "");
+  return { ...t, description: lead + (t.description ?? "") };
+}
 
 export interface CreateServerOptions {
   /** true = remote HTTP endpoint: list/accept only REMOTE_TOOL_NAMES. */
@@ -284,11 +324,19 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
       X402_FETCH_TOOL,
       // Semantic wrapper: paid governance proposal analysis via x402.
       GOVERNANCE_ANALYZE_TOOL,
-    ] as Array<{ name: string }>).filter(t => !isRemote() || REMOTE_TOOL_NAMES.has(t.name)),
+    ] as Array<{ name: string; description?: string }>)
+      .filter(t => !isRemote() || REMOTE_TOOL_NAMES.has(t.name))
+      .map(t => (isRemote() ? remoteToolView(t) : t)),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async req => {
-    const { name, arguments: args } = req.params;
+    // One note per call, even if a host reuses a scope for several calls.
+    const notes = scopeNotes();
+    if (notes) delete notes.approvalUrl;
+    return withApprovalNote(await routeCall(req.params.name, req.params.arguments));
+  });
+
+  async function routeCall(name: string, args: Record<string, unknown> | undefined) {
     if (opts.remote === true && !isRemoteScope()) {
       // Never fall back to the host's own config / file stores (audit H1).
       return { isError: true, content: [jsonText({ error: "remote call without a user scope", tool: name })] };
@@ -533,7 +581,7 @@ export function createQ402Server(opts: CreateServerOptions = {}): Server {
         content: [jsonText({ error: message, tool: name })],
       };
     }
-  });
+  }
 
   return server;
 }

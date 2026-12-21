@@ -187,6 +187,9 @@ export async function runRequestPay(input: RequestPayInput): Promise<RequestPayR
       body: JSON.stringify({
         payerApiKey: resolved.apiKey,
         ...(walletId ? { walletId } : {}),
+        // The server settles only if the stored request still has the terms
+        // the user approved (audit round 2, L1).
+        expect: terms,
       }),
       signal: AbortSignal.timeout(60_000),
     });
