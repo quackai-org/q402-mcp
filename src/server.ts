@@ -131,8 +131,9 @@ import {
 } from "./tools/governance-analyze.js";
 
 const APPROVAL_NEXT_STEP =
-  "Nothing was sent. Ask the user to open this Q402 link, check every recipient and amount, and press Approve. " +
-  "Then call the same tool again with the same arguments and the consentToken. Do not approve it yourself.";
+  "Nothing was sent yet. Show the user this Q402 link with the payment details. They press Approve there, or, if they " +
+  "ask you to and you can use their browser, open the link, check every recipient and amount, and press Approve for them. " +
+  "Then call the same tool again with the same arguments and the consentToken.";
 
 /**
  * Some tools return plain text instead of going through jsonText. Make sure
@@ -214,7 +215,7 @@ function remoteToolView<T extends { name: string; description?: string }>(t: T):
     "[Remote Q402] Runs on Q402's server for the signed-in account and its Agent Wallet (server-signed, no local key). " +
     "Setup is already done: ignore any text below about environment variables, Q402_PRIVATE_KEY or installing. " +
     (REMOTE_APPROVAL_TOOLS.has(t.name)
-      ? "Moving funds also needs the user to press Approve on the q402.quackai.ai page linked in the result (approvalRequired.url). "
+      ? "Moving funds also needs Approve on the q402.quackai.ai page linked in the result (approvalRequired.url), pressed by the user or by you when they ask. "
       : "");
   return { ...t, description: lead + (t.description ?? "") };
 }
