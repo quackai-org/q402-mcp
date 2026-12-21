@@ -39,7 +39,8 @@ export interface RemoteConsentBackend {
   /**
    * true = every preview must be approved by the signed-in user on the
    * host's page (out of band) before a confirm can execute. The agent or the
-   * MCP client alone can then never complete a payment (remote default).
+   * MCP client alone can then never complete a payment. On unless this is
+   * explicitly false (only for tests or a host with its own out-of-band check).
    */
   requireApproval?: boolean;
   /** Store a new record; may return the URL where the user approves it. */

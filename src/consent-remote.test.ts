@@ -31,6 +31,8 @@ function memoryBackend(): RemoteConsentBackend & { records: Map<string, RemoteCo
   const claimed = new Set<string>();
   return {
     records,
+    // These tests cover the plain two-phase flow; approval has its own suite.
+    requireApproval: false,
     async put(token, record) { await Promise.resolve(); records.set(token, record); },
     async get(token) { await Promise.resolve(); return records.get(token) ?? null; },
     async claim(token) {

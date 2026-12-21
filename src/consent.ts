@@ -200,6 +200,24 @@ export function consentGate(
   return { ok: true, issuedAt: record.issuedAt, consumedAt };
 }
 
+/**
+ * Read-only check that a token was issued to this user for exactly this
+ * intent and is still unspent. Never claims or changes the record.
+ */
+async function tokenMatchesIntent(intent: unknown, token: string): Promise<boolean> {
+  const intentHash = sha256(toUtf8Bytes(canonicalIntent(intent)));
+  try {
+    if (!isRemoteScope()) {
+      const rec = lookupConsentRecord(token);
+      return !!rec && rec.intentHash === intentHash && !rec.consumedAt && !consumedInProcess.has(token);
+    }
+    const rec = await scopeBackends()?.consent?.get(token);
+    return !!rec && typeof rec === "object" && rec.who === scopeIdentity() && rec.intentHash === intentHash;
+  } catch {
+    return false;
+  }
+}
+
 /** Our own token shapes: 8-byte (stdio) and 16-byte (remote) nonces. */
 const TOKEN_SHAPE = /^ct_(?:[0-9a-f]{16}|[0-9a-f]{32})$/;
 
@@ -217,7 +235,7 @@ export async function consentGateConfirmed(
   confirm: boolean | undefined,
 ): Promise<ConsentGateResult> {
   if (confirm === true) return consentGateAsync(intent, provided);
-  if (typeof provided === "string" && TOKEN_SHAPE.test(provided)) {
+  if (typeof provided === "string" && TOKEN_SHAPE.test(provided) && (await tokenMatchesIntent(intent, provided))) {
     return { ok: false, reason: "needs_confirmation", newToken: provided };
   }
   return consentGateAsync(intent, undefined);
@@ -247,6 +265,14 @@ export function _setConsentClock(fn: (() => number) | null): void {
   _nowFn = fn ?? (() => Date.now());
 }
 
+/** Human approval is on unless the host explicitly turns it off (audit round 3). */
+function approvalOn(be: { requireApproval?: boolean }): boolean {
+  return be.requireApproval !== false;
+}
+
+/** The approval page shows the stored intent; never store a cut-down copy. */
+const MAX_INTENT_JSON = 16_384;
+
 /** Remote tokens live longer in storage than their validity window so a late
  *  confirm is reported as "expired" rather than "unknown". */
 const REMOTE_RECORD_TTL_SEC = Math.ceil(CONSENT_TTL_MS / 1000) + 180;
@@ -256,14 +282,16 @@ async function issueRemoteToken(intentHash: string, intentJson: string): Promise
   const be = scopeBackends()?.consent;
   if (!be) throw new Error("remote consent backend missing");
   const token = "ct_" + randomBytes(16).toString("hex");
-  const ttl = be.requireApproval ? Math.ceil(REMOTE_APPROVAL_TTL_MS / 1000) + 180 : REMOTE_RECORD_TTL_SEC;
+  // Too big to show in full on the approval page: refuse rather than cut it.
+  if (intentJson.length > MAX_INTENT_JSON) throw new Error("intent too large to show for approval");
+  const ttl = approvalOn(be) ? Math.ceil(REMOTE_APPROVAL_TTL_MS / 1000) + 180 : REMOTE_RECORD_TTL_SEC;
   const res = await be.put(
     token,
-    { intentHash, issuedAt: new Date(_nowFn()).toISOString(), who: scopeIdentity(), intent: intentJson.slice(0, 16_384) },
+    { intentHash, issuedAt: new Date(_nowFn()).toISOString(), who: scopeIdentity(), intent: intentJson },
     ttl,
   );
   const approvalUrl = res && typeof res === "object" && typeof res.approvalUrl === "string" ? res.approvalUrl : undefined;
-  if (be.requireApproval && !approvalUrl) throw new Error("approval required but no approval URL");
+  if (approvalOn(be) && !approvalUrl) throw new Error("approval required but no approval URL");
   return { token, approvalUrl };
 }
 
@@ -290,7 +318,7 @@ export async function consentGateAsync(
   if (!be) return { ok: false, reason: "store_unwritable", newToken: "" };
   const intentJson = canonicalIntent(intent);
   const intentHash = sha256(toUtf8Bytes(intentJson));
-  const ttlMs = be.requireApproval ? REMOTE_APPROVAL_TTL_MS : CONSENT_TTL_MS;
+  const ttlMs = approvalOn(be) ? REMOTE_APPROVAL_TTL_MS : CONSENT_TTL_MS;
   const fresh = async (reason: Exclude<ConsentGateResult, { ok: true }>["reason"]) => {
     try {
       const { token, approvalUrl } = await issueRemoteToken(intentHash, intentJson);
@@ -315,7 +343,7 @@ export async function consentGateAsync(
     // Fail closed on a malformed timestamp: NaN would pass both timing gates (M3).
     if (!Number.isFinite(ageMs) || ageMs < -CLOCK_SKEW_MS) return await fresh("expired");
     if (ageMs > ttlMs) return await fresh("expired");
-    if (be.requireApproval) {
+    if (approvalOn(be)) {
       // Only the host page sets approvedAt, after the signed-in user pressed
       // Approve on the stored intent. Not approved yet: keep the same token.
       const approvedMs = typeof record.approvedAt === "string" ? Date.parse(record.approvedAt) : NaN;

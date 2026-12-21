@@ -27,6 +27,16 @@
 import { z } from "zod";
 import { CONFIG, resolveApiKey } from "../config.js";
 import { consentGateConfirmed } from "../consent.js";
+import { isRemoteScope } from "../scope.js";
+
+/** Raw 6-decimal units as a plain decimal string, e.g. "25000000" -> "25". */
+function sixDec(raw: string): string {
+  const s = raw.replace(/^0+(?=\d)/, "").padStart(7, "0");
+  const whole = s.slice(0, -6).replace(/^0+(?=\d)/, "");
+  const frac = s.slice(-6).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
 
 export const BridgeSendInputSchema = z.object({
   src: z.enum(["eth", "avax", "arbitrum"]).describe("Source chain"),
@@ -187,11 +197,22 @@ export async function runBridgeSend(input: z.infer<typeof BridgeSendInputSchema>
   // after the user approves. The token is re-derived from the params about to
   // execute, so the previewed bridge is provably the one that fires. (walletId
   // is excluded so picking a wallet after the preview doesn't void consent.)
+  // Remote: same per-call cap as q402_pay (USDC = USD), since there is no
+  // local config the user could have raised (audit round 3).
+  const usdc = sixDec(input.amount);
+  if (isRemoteScope() && Number(usdc) > CONFIG.maxAmountPerCallUsd) {
+    return {
+      content: [{ type: "text" as const, text: `Refused: ${usdc} USDC is over the per-call cap of $${CONFIG.maxAmountPerCallUsd}. Split it into smaller bridges.` }],
+      isError: true,
+    };
+  }
   const consentIntent = {
     t: "bridge",
     src: input.src,
     dst: input.dst,
     amount: input.amount,
+    // Human-readable copy for the approval page (raw units are easy to misread).
+    usdc,
     feeToken: input.feeToken === "native" ? "native" : "LINK",
     // Bind the fee ceiling too - it bounds what the user actually pays, so it
     // must not be addable/changeable after the preview.

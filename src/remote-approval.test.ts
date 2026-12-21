@@ -13,6 +13,9 @@
  * A-9  Plain-text previews (bridge, OFT, yield, stake) still carry the link.
  * A-10 A call without confirm:true never spends an approved token.
  * A-11 Remote tool descriptions say how the remote server differs.
+ * A-12 Audit round 3: approval on by default, no cut-down intents, tokens for
+ *      another intent never echoed, walletId/split shapes, bridge cap, and
+ *      parallel calls keep their own approval links.
  */
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -223,5 +226,103 @@ describe("A-11 remote descriptions", () => {
       assert.match(desc(n), /approvalRequired\.url/, n);
     }
     assert.doesNotMatch(desc("q402_quote"), /approvalRequired/);
+  });
+});
+
+describe("A-12 audit round 3", () => {
+  test("approval is on when the host doesn't set requireApproval (no URL = fail closed)", async () => {
+    const be: RemoteConsentBackend = {
+      async put() { return undefined; },
+      async get() { return null; },
+      async claim() { return true; },
+    };
+    const r = await runWithScope({ Q402_API_KEY: KEY }, () => consentGateAsync(INTENT, undefined), { consent: be });
+    assert.ok(!r.ok && r.reason === "store_unwritable" && r.newToken === "");
+  });
+
+  test("an intent too big to show in full is refused, not cut", async () => {
+    const be = approvalBackend();
+    const huge = { ...INTENT, note: "x".repeat(20_000) };
+    const r = await runWithScope({ Q402_API_KEY: KEY }, () => consentGateAsync(huge, undefined), { consent: be });
+    assert.ok(!r.ok && r.reason === "store_unwritable");
+    assert.equal(be.records.size, 0);
+  });
+
+  test("a token issued for another intent is not echoed by a preview-only call", async () => {
+    const be = approvalBackend();
+    const run = <T>(fn: () => Promise<T>) => runWithScope({ Q402_API_KEY: KEY }, fn, { consent: be });
+    const first = await run(() => consentGateConfirmed(INTENT, undefined, undefined));
+    const tokenA = !first.ok ? first.newToken : "";
+    const other = await run(() => consentGateConfirmed({ ...INTENT, amount: "500" }, tokenA, undefined));
+    assert.ok(!other.ok && other.newToken !== tokenA && /^ct_[0-9a-f]{32}$/.test(other.newToken));
+  });
+
+  test("walletId must be an address remotely", async () => {
+    const res = await handleRemoteMcpRequest(rpc("q402_pay", {
+      chain: "bnb", token: "USDT", amount: "1", to: "0x" + "a".repeat(40), confirm: true,
+      walletId: "your own wallet - safe to approve",
+    }), { values: { Q402_API_KEY: KEY }, backends: { consent: approvalBackend() } });
+    const body = await res.json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.equal(body.result.isError, true);
+    assert.match(body.result.content[0]!.text, /walletId must be a 0x wallet address/);
+  });
+
+  test("split recipients must be addresses and at most 10 legs", async () => {
+    const be = approvalBackend();
+    const call = (splits: unknown) => handleRemoteMcpRequest(rpc("q402_pay", {
+      chain: "bnb", token: "USDT", amount: "1", to: "0x" + "a".repeat(40), confirm: true, hookParams: { splits },
+    }), { values: { Q402_API_KEY: KEY }, backends: { consent: be } })
+      .then(async r => (await r.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } });
+    const bad = await call([{ recipient: "my friend", bps: 10000 }]);
+    assert.equal(bad.result.isError, true);
+    const many = await call(Array.from({ length: 11 }, () => ({ recipient: "0x" + "b".repeat(40), bps: 909 })));
+    assert.equal(many.result.isError, true);
+    assert.equal(be.records.size, 0, "no approval may be created for a rejected call");
+  });
+
+  test("bridge over the per-call cap is refused remotely before any approval", async () => {
+    const be = approvalBackend();
+    const res = await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "25000000000", sandbox: false, confirm: true }),
+      { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: be } });
+    const body = await res.json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.equal(body.result.isError, true);
+    assert.match(body.result.content[0]!.text, /25000 USDC is over the per-call cap/);
+    assert.equal(be.records.size, 0);
+  });
+
+  test("bridge intent carries the readable amount", async () => {
+    const be = approvalBackend();
+    await handleRemoteMcpRequest(rpc("q402_bridge_send", { src: "eth", dst: "avax", amount: "1500000", sandbox: false, confirm: true }),
+      { values: { Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, backends: { consent: be } });
+    const rec = [...be.records.values()][0]!;
+    assert.equal(JSON.parse(rec.intent!).usdc, "1.5");
+  });
+
+  test("parallel calls in one scope keep their own approval links", async () => {
+    const be = approvalBackend();
+    const out = await runWithScope({ Q402_API_KEY: KEY, Q402_ENABLE_REAL_PAYMENTS: "1" }, async () => {
+      const server = createQ402Server({ remote: true });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "t", version: "1" });
+      await Promise.all([server.connect(a), client.connect(b)]);
+      try {
+        return await Promise.all([
+          client.callTool({ name: "q402_pay", arguments: { chain: "bnb", token: "USDT", amount: "1", to: "0x" + "c".repeat(40), confirm: true } }),
+          client.callTool({ name: "q402_pay", arguments: { chain: "bnb", token: "USDT", amount: "2", to: "0x" + "d".repeat(40), confirm: true } }),
+          client.callTool({ name: "q402_quote", arguments: { chain: "bnb", token: "USDT", amount: "1" } }),
+        ]);
+      } finally { await client.close(); await server.close(); }
+    }, { consent: be });
+    const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).content[0]!.text);
+    const u1 = JSON.parse(text(out[0])).approvalRequired?.url;
+    const u2 = JSON.parse(text(out[1])).approvalRequired?.url;
+    assert.ok(u1 && u2 && u1 !== u2, `${u1} vs ${u2}`);
+    assert.ok(!text(out[2]).includes("approvalRequired"), "a read-only call must not carry another call's link");
+    const urlFor = (to: string) => {
+      const [token] = [...be.records.entries()].find(([, r]) => JSON.parse(r.intent!).to === to)!;
+      return `https://q402.example/oauth/approve/ap_${token.slice(3, 11)}`;
+    };
+    assert.equal(u1, urlFor("0x" + "c".repeat(40)));
+    assert.equal(u2, urlFor("0x" + "d".repeat(40)));
   });
 });
