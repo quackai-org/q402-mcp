@@ -609,7 +609,7 @@ export async function runBatchPay(input: BatchPayInput): Promise<BatchPaySummary
     } catch (e) {
       return {
         mode: "live",
-        status: "aborted",
+        status: "settlement_uncertain",
         guardsApplied: [
           ...guardsApplied,
           "wallet=agentic-server",
@@ -634,7 +634,8 @@ export async function runBatchPay(input: BatchPayInput): Promise<BatchPaySummary
       // is NOT a clean abort - re-sending re-signs with a fresh nonce and could
       // double-pay. The server's idempotency guard already refuses to re-fire
       // THIS exact batch; the agent must verify on-chain, NOT retry.
-      if ((data as { status?: string }).status === "uncertain") {
+      // A gateway cut-off (5xx without our JSON) is just as uncertain.
+      if ((data as { status?: string }).status === "uncertain" || (resp.status >= 500 && !Object.keys(data).length)) {
         return {
           mode: "live",
           status: "settlement_uncertain",

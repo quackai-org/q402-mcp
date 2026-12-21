@@ -629,7 +629,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
     } catch (e) {
       const transportErr = failureResult("eip7702");
       return {
-        result: transportErr,
+        result: { ...transportErr, unconfirmed: true },
         guardsApplied: [
           ...guardsApplied,
           "wallet=agentic-server",
@@ -703,6 +703,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
       //   success:false.
       const isComplete = status === "complete" && failedCount === 0;
       const isPartial = status === "partial" || resp.status === 207;
+      const isUnknown = status === "relay_unreachable_uncertain";
       const success = isComplete;
       const message =
         "message" in data
@@ -726,6 +727,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
           settledLegs: settledCount,
           failedLegs: failedCount,
           ...(isPartial && !isComplete ? { partial: true } : {}),
+          ...(isUnknown ? { unconfirmed: true } : {}),
           ...(replayed ? { replayed: true } : {}),
           ...((data as { receiptId?: string }).receiptId ? { receiptId: (data as { receiptId?: string }).receiptId } : {}),
           ...((data as { receiptUrl?: string }).receiptUrl ? { receiptUrl: (data as { receiptUrl?: string }).receiptUrl } : {}),
@@ -743,6 +745,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
           ...(message ? [`server_message=${message}`] : []),
         ],
         senderWallet,
+        ...(isUnknown ? { outcomeUnknown: outcomeUnknown(30) } : {}),
         ...(isPartial && !isComplete
           ? {
               setupHint:
@@ -799,6 +802,10 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
     }
 
     const success = resp.ok && txHash.length > 0;
+    // The server says it doesn't know, or a gateway cut the call off (5xx without our JSON).
+    const isUnknown = (data as { status?: string }).status === "relay_unreachable_uncertain" ||
+      (data as { error?: string }).error === "relay_outcome_uncertain" ||
+      (resp.status >= 500 && Object.keys(data).length === 0);
     const message =
       "message" in data
         ? (data as { message?: string }).message
@@ -828,6 +835,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
         method: input.rail === "x402" ? "x402" : "q402",
         ...(receiptId ? { receiptId } : {}),
         ...(receiptUrl ? { receiptUrl } : {}),
+        ...(isUnknown ? { unconfirmed: true } : {}),
         explorerUrl: txHash ? undefined : null,
       } satisfies PayResult,
       guardsApplied: [
@@ -839,6 +847,7 @@ export async function runPay(input: PayInput): Promise<PaySummary> {
       ],
       senderWallet,
       precheck: precheckModeC,
+      ...(isUnknown ? { outcomeUnknown: outcomeUnknown(30) } : {}),
       ...(x402Blocked
         ? {
             recommendedAction: {
